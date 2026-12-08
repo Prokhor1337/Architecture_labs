@@ -1,0 +1,62 @@
+using PrintStudio.Domain.Common;
+namespace PrintStudio.Domain.Materials;
+
+public sealed class Material : Entity
+{
+    public MaterialKind Kind { get; }
+    public string Color { get; }
+    public Money PricePerGram { get; }
+    public int StockGrams { get; private set; }
+    public int ReservedGrams { get; private set; }
+    public int AvailableGrams => StockGrams - ReservedGrams;
+    public string Title => $"{Kind} {Color}";
+
+    public Material(MaterialKind kind, string? color, Money pricePerGram, int stockGrams)
+    {
+        var trimmed = color?.Trim() ?? "";
+        if (trimmed.Length is < 1 or > 30)
+            throw new DomainException("Колір матеріалу: від 1 до 30 символів.");
+        if (pricePerGram.Amount is <= 0 or > 50)
+            throw new DomainException("Ціна за грам має бути більшою за 0 і не більшою за 50 грн.");
+        if (stockGrams < 0)
+            throw new DomainException("Залишок не може бути від'ємним.");
+        Kind = kind;
+        Color = trimmed;
+        PricePerGram = pricePerGram;
+        StockGrams = stockGrams;
+    }
+
+    public void Restock(int grams)
+    {
+        RequirePositive(grams);
+        StockGrams += grams;
+    }
+
+    public void Reserve(int grams)
+    {
+        RequirePositive(grams);
+        if (grams > AvailableGrams)
+            throw new DomainException($"Недостатньо матеріалу {Title}: доступно {AvailableGrams} г, потрібно {grams} г.");
+        ReservedGrams += grams;
+    }
+
+    public void Release(int grams)
+    {
+        RequirePositive(grams);
+        if (grams > ReservedGrams)
+            throw new DomainException("Не можна зняти резерв, більший за зарезервований.");
+        ReservedGrams -= grams;
+    }
+
+    public void Consume(int grams)
+    {
+        Release(grams);
+        StockGrams -= grams;
+    }
+
+    private static void RequirePositive(int grams)
+    {
+        if (grams <= 0)
+            throw new DomainException("Кількість матеріалу має бути додатною.");
+    }
+}

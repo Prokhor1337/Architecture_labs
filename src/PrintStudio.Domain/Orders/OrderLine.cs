@@ -1,0 +1,34 @@
+using PrintStudio.Domain.Common;
+namespace PrintStudio.Domain.Orders;
+
+public sealed class OrderLine : Entity
+{
+    public const int MaxGramsPerPiece = 3000;
+    public const int MaxQuantity = 50;
+
+    public ModelFile Model { get; }
+    public Guid MaterialId { get; }
+    public int GramsPerPiece { get; }
+    public int Quantity { get; }
+    public Money PricePerGram { get; }
+
+    public int TotalGrams => GramsPerPiece * Quantity;
+    public Money MaterialCost => PricePerGram * TotalGrams;
+
+    public OrderLine(ModelFile model, Guid materialId, int gramsPerPiece, int quantity, Money pricePerGram)
+    {
+        ArgumentNullException.ThrowIfNull(model);
+        ArgumentNullException.ThrowIfNull(pricePerGram);
+        if (materialId == Guid.Empty)
+            throw new DomainException("Не вказано матеріал.");
+        if (gramsPerPiece is < 1 or > MaxGramsPerPiece)
+            throw new DomainException($"Вага однієї деталі: від 1 до {MaxGramsPerPiece} г.");
+        if (quantity is < 1 or > MaxQuantity)
+            throw new DomainException($"Кількість копій: від 1 до {MaxQuantity}.");
+        Model = model;
+        MaterialId = materialId;
+        GramsPerPiece = gramsPerPiece;
+        Quantity = quantity;
+        PricePerGram = pricePerGram;
+    }
+}

@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/PrintStudio.Application/PrintStudio.Application.csproj" />
+    <Project Path="src/PrintStudio.Domain/PrintStudio.Domain.csproj" />
+    <Project Path="src/PrintStudio.Infrastructure/PrintStudio.Infrastructure.csproj" />
+    <Project Path="src/PrintStudio.WebApi/PrintStudio.WebApi.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/PrintStudio.Checks/PrintStudio.Checks.csproj" />
+  </Folder>
+</Solution>

@@ -1,0 +1,5 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <ItemGroup>
+    <ProjectReference Include="../PrintStudio.Domain/PrintStudio.Domain.csproj" />
+  </ItemGroup>
+</Project>

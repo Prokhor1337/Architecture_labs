@@ -1,0 +1,6 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+  <ItemGroup>
+    <ProjectReference Include="../PrintStudio.Application/PrintStudio.Application.csproj" />
+    <ProjectReference Include="../PrintStudio.Infrastructure/PrintStudio.Infrastructure.csproj" />
+  </ItemGroup>
+</Project>
