@@ -8,6 +8,7 @@ public sealed class OrderLine : Entity
 
     public ModelFile Model { get; }
     public Guid MaterialId { get; }
+    public string MaterialTitle { get; }
     public int GramsPerPiece { get; }
     public int Quantity { get; }
     public Money PricePerGram { get; }
@@ -15,7 +16,10 @@ public sealed class OrderLine : Entity
     public int TotalGrams => GramsPerPiece * Quantity;
     public Money MaterialCost => PricePerGram * TotalGrams;
 
-    public OrderLine(ModelFile model, Guid materialId, int gramsPerPiece, int quantity, Money pricePerGram)
+    public static Money CostOf(IEnumerable<OrderLine> lines) =>
+        lines.Aggregate(Money.Zero, (sum, l) => sum + l.MaterialCost);
+
+    public OrderLine(ModelFile model, Guid materialId, string materialTitle, int gramsPerPiece, int quantity, Money pricePerGram)
     {
         ArgumentNullException.ThrowIfNull(model);
         ArgumentNullException.ThrowIfNull(pricePerGram);
@@ -27,6 +31,7 @@ public sealed class OrderLine : Entity
             throw new DomainException($"Кількість копій: від 1 до {MaxQuantity}.");
         Model = model;
         MaterialId = materialId;
+        MaterialTitle = materialTitle;
         GramsPerPiece = gramsPerPiece;
         Quantity = quantity;
         PricePerGram = pricePerGram;

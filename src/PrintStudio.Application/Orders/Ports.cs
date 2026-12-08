@@ -11,9 +11,13 @@ public interface IPrintOrderRepository
 
 public sealed record FilamentOffer(Guid MaterialId, string Title, decimal PricePerGram);
 
-public interface IFilamentSupply
+public interface IFilamentPricing
 {
     Task<FilamentOffer> Offer(Guid materialId, CancellationToken ct);
+}
+
+public interface IFilamentReservation
+{
     Task Reserve(Guid materialId, int grams, CancellationToken ct);
     Task Release(Guid materialId, int grams, CancellationToken ct);
 }

@@ -48,15 +48,24 @@ pla.Consume(400);
 Check(pla.StockGrams == 100 && pla.ReservedGrams == 0, "Consumption removes reserve and stock");
 
 var customer = new Email("Client@Mail.com");
-OrderLine Line(string file, int grams, int qty) => new(new ModelFile(file), pla.Id, grams, qty, price);
+OrderLine Line(string file, int grams, int qty) => new(new ModelFile(file), pla.Id, "PLA Black", grams, qty, price);
+IDiscountRule[] rules = [new BulkWeightDiscount(), new BatchSizeDiscount()];
 
-Rejects(() => PrintOrder.Place(customer, [], now), "Empty order rejected");
-Rejects(() => PrintOrder.Place(customer, [Line("a.stl", 10, 1), Line("A.stl", 10, 2)], now), "Duplicate line rejected");
+Rejects(() => PrintOrder.Place(customer, [], now, rules), "Empty order rejected");
+Rejects(() => PrintOrder.Place(customer, [Line("a.stl", 10, 1), Line("A.stl", 10, 2)], now, rules), "Duplicate line rejected");
 Rejects(() => Line("a.stl", 0, 1), "Zero weight rejected");
 
-var small = PrintOrder.Place(customer, [Line("cube.stl", 50, 2)], now);
+var small = PrintOrder.Place(customer, [Line("cube.stl", 50, 2)], now, rules);
 Check(small.Total.Amount == 150m, "Price: 100 g x 1.20 + 30 setup = 150.00");
-var big = PrintOrder.Place(customer, [Line("vase.stl", 250, 4)], now);
+var many = PrintOrder.Place(customer, [Line("bolt.stl", 10, 25)], now, rules);
+Check(many.Discount.Amount == 15m && many.AppliedDiscount!.Name.Contains("20"), "Batch discount 5 percent from 20 pieces");
+var both = PrintOrder.Place(customer, [Line("tile.stl", 50, 20)], now, rules);
+Check(both.Discount.Amount == 120m, "Best discount chosen when several rules apply");
+Check(PrintOrder.Place(customer, [Line("tile.stl", 50, 20)], now, []).Discount == Money.Zero, "No rules, no discount");
+var sample = new[] { Line("a.stl", 3000, 50), Line("b.stl", 1, 1), Line("c.stl", 40, 25) };
+Check(rules.All(r => sample.All(l => r.Evaluate([l]) is not { } d || (d.Amount.Amount >= 0 && d.Amount.Amount <= l.MaterialCost.Amount))),
+    "Every discount rule honours the IDiscountRule contract");
+var big = PrintOrder.Place(customer, [Line("vase.stl", 250, 4)], now, rules);
 Check(big.Discount.Amount == 120m && big.Total.Amount == 1110m, "Bulk discount 10 percent from 1000 g");
 
 big.StartPrinting();
@@ -64,7 +73,7 @@ Rejects(() => big.Cancel(), "Cancel after printing started rejected");
 big.Complete();
 Check(big.Status == OrderStatus.Completed, "Order lifecycle Placed, Printing, Completed");
 
-var placed = PrintOrder.Place(customer, [Line("clip.stl", 10, 3)], now);
+var placed = PrintOrder.Place(customer, [Line("clip.stl", 10, 3)], now, rules);
 Check(placed.Events.Single() is OrderPlaced { Total: 66m }, "Place raises OrderPlaced with total");
 placed.DequeueEvents();
 Check(placed.Events.Count == 0, "Dequeue clears raised events");
@@ -84,9 +93,11 @@ var services = new ServiceCollection().AddPrintStudio().AddSingleton<IClock>(new
 using var provider = services.BuildServiceProvider();
 using var scope = provider.CreateScope();
 var sp = scope.ServiceProvider;
-var materials = sp.GetRequiredService<MaterialsService>();
+var materials = sp.GetRequiredService<IMaterialCatalog>();
 var orders = sp.GetRequiredService<OrdersService>();
-var queue = sp.GetRequiredService<IPrintQueue>();
+var queue = sp.GetRequiredService<IPrintQueueReader>();
+var queries = sp.GetRequiredService<OrderQueries>();
+Check(ReferenceEquals(materials, sp.GetRequiredService<IMaterialStock>()), "Catalog and stock roles share one scoped service");
 var journal = sp.GetRequiredService<INotificationJournal>();
 
 var petg = await materials.Add("petg", "Orange", 1.5m, 1000);
@@ -101,6 +112,7 @@ Check(journal.Recent(10).Count == 0 && (await queue.List(default)).Count == 0, "
 await RejectsAsync(() => orders.Place("a@b.com", [new("case.stl", Guid.NewGuid(), 10, 1)]), "Unknown material rejected");
 
 var first = await orders.Place("a@b.com", [new("case.stl", petg.Id, 300, 2)]);
+Check((await queries.Get(first.Id)).Lines[0].Material == "PETG Orange", "Order keeps material title snapshot");
 Check((await queue.List(default)).Single().OrderId == first.Id, "OrderPlaced puts order into print queue");
 Check(journal.Recent(1)[0].Recipient == "a@b.com", "OrderPlaced notifies customer");
 

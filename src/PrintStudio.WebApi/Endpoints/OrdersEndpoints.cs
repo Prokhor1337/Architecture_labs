@@ -9,9 +9,9 @@ public static class OrdersEndpoints
     {
         var group = app.MapGroup("/orders");
 
-        group.MapGet("/", (OrdersService service, CancellationToken ct) => service.List(ct));
+        group.MapGet("/", (OrderQueries queries, CancellationToken ct) => queries.List(ct));
 
-        group.MapGet("/{id:guid}", (Guid id, OrdersService service, CancellationToken ct) => service.Get(id, ct));
+        group.MapGet("/{id:guid}", (Guid id, OrderQueries queries, CancellationToken ct) => queries.Get(id, ct));
 
         group.MapPost("/", async (PlaceOrderRequest body, OrdersService service, CancellationToken ct) =>
         {

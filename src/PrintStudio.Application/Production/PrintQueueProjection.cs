@@ -3,7 +3,7 @@ using PrintStudio.Application.Common.Events;
 using PrintStudio.Domain.Orders;
 namespace PrintStudio.Application.Production;
 
-public sealed class PrintQueueProjection(IPrintQueue queue, IClock clock) :
+public sealed class PrintQueueProjection(IPrintQueueWriter queue, IClock clock) :
     IDomainEventHandler<OrderPlaced>,
     IDomainEventHandler<OrderPrintingStarted>,
     IDomainEventHandler<OrderCompleted>,

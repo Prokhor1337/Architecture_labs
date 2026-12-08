@@ -8,6 +8,7 @@ public sealed record MaterialDto(Guid Id, string Kind, string Color, decimal Pri
     int StockGrams, int ReservedGrams, int AvailableGrams);
 
 public sealed class MaterialsService(IMaterialRepository materials, IDomainEventPublisher events)
+    : IMaterialCatalog, IMaterialStock
 {
     public async Task<IReadOnlyList<MaterialDto>> List(CancellationToken ct = default) =>
         (await materials.List(ct)).OrderBy(m => m.Kind).ThenBy(m => m.Color).Select(ToDto).ToArray();

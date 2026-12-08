@@ -3,7 +3,7 @@ using PrintStudio.Application.Materials;
 using PrintStudio.Domain.Orders;
 namespace PrintStudio.Infrastructure.Integration;
 
-public sealed class FilamentOnOrderFinished(MaterialsService materials) :
+public sealed class FilamentOnOrderFinished(IMaterialStock materials) :
     IDomainEventHandler<OrderCompleted>,
     IDomainEventHandler<OrderCancelled>
 {

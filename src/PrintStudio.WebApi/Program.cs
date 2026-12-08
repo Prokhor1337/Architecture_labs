@@ -12,7 +12,7 @@ app.UseMiddleware<ErrorHandlingMiddleware>();
 app.MapGet("/", () => Results.Text("PrintStudio API: /materials, /orders, /queue, /notifications"));
 app.MapMaterials();
 app.MapOrders();
-app.MapGet("/queue", (IPrintQueue queue, CancellationToken ct) => queue.List(ct));
+app.MapGet("/queue", (IPrintQueueReader queue, CancellationToken ct) => queue.List(ct));
 app.MapGet("/notifications", (INotificationJournal journal) => journal.Recent(20));
 
 app.Run();

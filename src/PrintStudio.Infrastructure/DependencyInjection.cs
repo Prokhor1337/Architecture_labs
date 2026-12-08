@@ -21,15 +21,28 @@ public static class DependencyInjection
         services.AddSingleton<IClock, SystemClock>();
         services.AddSingleton<IMaterialRepository, InMemoryMaterialRepository>();
         services.AddSingleton<IPrintOrderRepository, InMemoryPrintOrderRepository>();
-        services.AddSingleton<IPrintQueue, InMemoryPrintQueue>();
+        services.AddSingleton<InMemoryPrintQueue>();
+        services.AddSingleton<IPrintQueueWriter>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
+        services.AddSingleton<IPrintQueueReader>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
         services.AddSingleton<JournalNotificationSender>();
         services.AddSingleton<INotificationSender>(sp => sp.GetRequiredService<JournalNotificationSender>());
         services.AddSingleton<INotificationJournal>(sp => sp.GetRequiredService<JournalNotificationSender>());
 
         services.AddScoped<IDomainEventPublisher, InProcessEventPublisher>();
         services.AddScoped<MaterialsService>();
-        services.AddScoped<IFilamentSupply, FilamentSupplyAdapter>();
+        services.AddScoped<IMaterialCatalog>(sp => sp.GetRequiredService<MaterialsService>());
+        services.AddScoped<IMaterialStock>(sp => sp.GetRequiredService<MaterialsService>());
+
+        services.AddScoped<FilamentSupplyAdapter>();
+        services.AddScoped<IFilamentPricing>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
+        services.AddScoped<IFilamentReservation>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
+
+        services.AddSingleton<IDiscountRule, BulkWeightDiscount>();
+        services.AddSingleton<IDiscountRule, BatchSizeDiscount>();
+        services.AddScoped<OrderLineFactory>();
+        services.AddScoped<FilamentReserver>();
         services.AddScoped<OrdersService>();
+        services.AddScoped<OrderQueries>();
 
         services.AddScoped<IDomainEventHandler<OrderCompleted>, FilamentOnOrderFinished>();
         services.AddScoped<IDomainEventHandler<OrderCancelled>, FilamentOnOrderFinished>();

@@ -4,19 +4,19 @@ using PrintStudio.Application.Orders;
 using PrintStudio.Domain.Common;
 namespace PrintStudio.Infrastructure.Integration;
 
-public sealed class FilamentSupplyAdapter(MaterialsService materials) : IFilamentSupply
+public sealed class FilamentSupplyAdapter(IMaterialStock stock) : IFilamentPricing, IFilamentReservation
 {
     public async Task<FilamentOffer> Offer(Guid materialId, CancellationToken ct)
     {
-        var m = await Call(() => materials.Get(materialId, ct));
+        var m = await Call(() => stock.Get(materialId, ct));
         return new FilamentOffer(m.Id, $"{m.Kind} {m.Color}", m.PricePerGram);
     }
 
     public Task Reserve(Guid materialId, int grams, CancellationToken ct) =>
-        Call(() => materials.Reserve(materialId, grams, ct));
+        Call(() => stock.Reserve(materialId, grams, ct));
 
     public Task Release(Guid materialId, int grams, CancellationToken ct) =>
-        Call(() => materials.Release(materialId, grams, ct));
+        Call(() => stock.Release(materialId, grams, ct));
 
     private static async Task<MaterialDto> Call(Func<Task<MaterialDto>> action)
     {

@@ -10,17 +10,17 @@ public static class MaterialsEndpoints
     {
         var group = app.MapGroup("/materials");
 
-        group.MapGet("/", (MaterialsService service, CancellationToken ct) => service.List(ct));
+        group.MapGet("/", (IMaterialCatalog catalog, CancellationToken ct) => catalog.List(ct));
 
-        group.MapGet("/{id:guid}", (Guid id, MaterialsService service, CancellationToken ct) => service.Get(id, ct));
+        group.MapGet("/{id:guid}", (Guid id, IMaterialCatalog catalog, CancellationToken ct) => catalog.Get(id, ct));
 
-        group.MapPost("/", async (AddMaterialRequest body, MaterialsService service, CancellationToken ct) =>
+        group.MapPost("/", async (AddMaterialRequest body, IMaterialCatalog catalog, CancellationToken ct) =>
         {
-            var created = await service.Add(body.Kind, body.Color, body.PricePerGram, body.StockGrams, ct);
+            var created = await catalog.Add(body.Kind, body.Color, body.PricePerGram, body.StockGrams, ct);
             return Results.Created($"/materials/{created.Id}", created);
         });
 
-        group.MapPost("/{id:guid}/restock", (Guid id, RestockRequest body, MaterialsService service, CancellationToken ct) =>
-            service.Restock(id, body.Grams, ct));
+        group.MapPost("/{id:guid}/restock", (Guid id, RestockRequest body, IMaterialCatalog catalog, CancellationToken ct) =>
+            catalog.Restock(id, body.Grams, ct));
     }
 }

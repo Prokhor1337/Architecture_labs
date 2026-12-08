@@ -2,7 +2,7 @@ using System.Collections.Concurrent;
 using PrintStudio.Application.Production;
 namespace PrintStudio.Infrastructure.Production;
 
-public sealed class InMemoryPrintQueue : IPrintQueue
+public sealed class InMemoryPrintQueue : IPrintQueueWriter, IPrintQueueReader
 {
     private readonly ConcurrentDictionary<Guid, QueueItem> _items = new();
 
