@@ -1,4 +1,5 @@
 using PrintStudio.Application.Common;
+using PrintStudio.Application.Common.Events;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Orders;
 namespace PrintStudio.Application.Orders;
@@ -12,7 +13,8 @@ public sealed record OrderDto(Guid Id, string Customer, string Status, DateTimeO
     IReadOnlyList<OrderLineDto> Lines, int TotalGrams, decimal MaterialCost, decimal Discount,
     decimal SetupCost, decimal Total);
 
-public sealed class OrdersService(IPrintOrderRepository orders, IFilamentSupply filament, IClock clock)
+public sealed class OrdersService(IPrintOrderRepository orders, IFilamentSupply filament, IClock clock,
+    IDomainEventPublisher events)
 {
     public async Task<IReadOnlyList<OrderDto>> List(CancellationToken ct = default)
     {
@@ -36,7 +38,7 @@ public sealed class OrdersService(IPrintOrderRepository orders, IFilamentSupply 
         }
         var order = PrintOrder.Place(new Email(customer), lines, clock.Now);
 
-        var reserved = new List<(Guid MaterialId, int Grams)>();
+        var reserved = new List<MaterialUsage>();
         try
         {
             foreach (var need in order.MaterialNeeds())
@@ -53,27 +55,22 @@ public sealed class OrdersService(IPrintOrderRepository orders, IFilamentSupply 
         }
 
         await orders.Add(order, ct);
+        await events.Publish(order.DequeueEvents(), ct);
         return await ToDto(order, ct);
     }
 
-    public Task<OrderDto> StartPrinting(Guid id, CancellationToken ct = default) =>
-        Change(id, o => o.StartPrinting(), null, ct);
+    public Task<OrderDto> StartPrinting(Guid id, CancellationToken ct = default) => Change(id, o => o.StartPrinting(), ct);
 
-    public Task<OrderDto> Complete(Guid id, CancellationToken ct = default) =>
-        Change(id, o => o.Complete(), filament.Consume, ct);
+    public Task<OrderDto> Complete(Guid id, CancellationToken ct = default) => Change(id, o => o.Complete(), ct);
 
-    public Task<OrderDto> Cancel(Guid id, CancellationToken ct = default) =>
-        Change(id, o => o.Cancel(), filament.Release, ct);
+    public Task<OrderDto> Cancel(Guid id, CancellationToken ct = default) => Change(id, o => o.Cancel(), ct);
 
-    private async Task<OrderDto> Change(Guid id, Action<PrintOrder> action,
-        Func<Guid, int, CancellationToken, Task>? afterwards, CancellationToken ct)
+    private async Task<OrderDto> Change(Guid id, Action<PrintOrder> action, CancellationToken ct)
     {
         var order = await Load(id, ct);
         action(order);
         await orders.Update(order, ct);
-        if (afterwards is not null)
-            foreach (var need in order.MaterialNeeds())
-                await afterwards(need.MaterialId, need.Grams, ct);
+        await events.Publish(order.DequeueEvents(), ct);
         return await ToDto(order, ct);
     }
 

@@ -16,5 +16,4 @@ public interface IFilamentSupply
     Task<FilamentOffer> Offer(Guid materialId, CancellationToken ct);
     Task Reserve(Guid materialId, int grams, CancellationToken ct);
     Task Release(Guid materialId, int grams, CancellationToken ct);
-    Task Consume(Guid materialId, int grams, CancellationToken ct);
 }

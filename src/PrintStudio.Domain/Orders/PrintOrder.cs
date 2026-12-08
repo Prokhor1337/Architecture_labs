@@ -1,7 +1,7 @@
 using PrintStudio.Domain.Common;
 namespace PrintStudio.Domain.Orders;
 
-public sealed class PrintOrder : Entity
+public sealed class PrintOrder : AggregateRoot
 {
     public const int MaxLines = 10;
     public const int BulkThresholdGrams = 1000;
@@ -37,17 +37,31 @@ public sealed class PrintOrder : Entity
             throw new DomainException($"Замовлення має містити від 1 до {MaxLines} позицій.");
         if (list.GroupBy(l => (l.Model.Name.ToLowerInvariant(), l.MaterialId)).Any(g => g.Count() > 1))
             throw new DomainException("Одна модель з тим самим матеріалом повторюється. Збільште кількість копій.");
-        return new PrintOrder(customer, list, now);
+        var order = new PrintOrder(customer, list, now);
+        order.Raise(new OrderPlaced(order.Id, customer.Value, order.Total.Amount));
+        return order;
     }
 
-    public IEnumerable<(Guid MaterialId, int Grams)> MaterialNeeds() =>
-        _lines.GroupBy(l => l.MaterialId).Select(g => (g.Key, g.Sum(l => l.TotalGrams)));
+    public IReadOnlyList<MaterialUsage> MaterialNeeds() =>
+        _lines.GroupBy(l => l.MaterialId).Select(g => new MaterialUsage(g.Key, g.Sum(l => l.TotalGrams))).ToList();
 
-    public void StartPrinting() => Move(OrderStatus.Placed, OrderStatus.Printing, "Друк можна почати лише для нового замовлення.");
+    public void StartPrinting()
+    {
+        Move(OrderStatus.Placed, OrderStatus.Printing, "Друк можна почати лише для нового замовлення.");
+        Raise(new OrderPrintingStarted(Id));
+    }
 
-    public void Complete() => Move(OrderStatus.Printing, OrderStatus.Completed, "Завершити можна лише замовлення, яке друкується.");
+    public void Complete()
+    {
+        Move(OrderStatus.Printing, OrderStatus.Completed, "Завершити можна лише замовлення, яке друкується.");
+        Raise(new OrderCompleted(Id, Customer.Value, MaterialNeeds()));
+    }
 
-    public void Cancel() => Move(OrderStatus.Placed, OrderStatus.Cancelled, "Скасувати можна лише замовлення, друк якого ще не почався.");
+    public void Cancel()
+    {
+        Move(OrderStatus.Placed, OrderStatus.Cancelled, "Скасувати можна лише замовлення, друк якого ще не почався.");
+        Raise(new OrderCancelled(Id, Customer.Value, MaterialNeeds()));
+    }
 
     private void Move(OrderStatus from, OrderStatus to, string error)
     {

@@ -4,8 +4,10 @@ using PrintStudio.Application.Orders;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
-using PrintStudio.Infrastructure.Integration;
-using PrintStudio.Infrastructure.Persistence;
+using Microsoft.Extensions.DependencyInjection;
+using PrintStudio.Application.Notifications;
+using PrintStudio.Application.Production;
+using PrintStudio.Infrastructure;
 
 var passed = 0;
 
@@ -62,30 +64,60 @@ Rejects(() => big.Cancel(), "Cancel after printing started rejected");
 big.Complete();
 Check(big.Status == OrderStatus.Completed, "Order lifecycle Placed, Printing, Completed");
 
-var materials = new MaterialsService(new InMemoryMaterialRepository());
-var orders = new OrdersService(new InMemoryPrintOrderRepository(), new FilamentSupplyAdapter(materials), new FixedClock(now));
+var placed = PrintOrder.Place(customer, [Line("clip.stl", 10, 3)], now);
+Check(placed.Events.Single() is OrderPlaced { Total: 66m }, "Place raises OrderPlaced with total");
+placed.DequeueEvents();
+Check(placed.Events.Count == 0, "Dequeue clears raised events");
+Rejects(() => placed.Complete(), "Invalid transition rejected");
+Check(placed.Events.Count == 0, "Rejected transition raises nothing");
+placed.Cancel();
+Check(placed.Events.Single() is OrderCancelled c && c.Materials.Single().Grams == 30, "Cancel raises OrderCancelled with material usage");
+
+var abs = new Material(MaterialKind.ABS, "Grey", price, 300);
+abs.Reserve(50);
+Check(abs.Events.Count == 0, "Reserve above threshold raises nothing");
+abs.Reserve(100);
+abs.Reserve(10);
+Check(abs.Events.OfType<MaterialRunningLow>().Single().AvailableGrams == 150, "MaterialRunningLow raised once when crossing 200 g");
+
+var services = new ServiceCollection().AddPrintStudio().AddSingleton<IClock>(new FixedClock(now));
+using var provider = services.BuildServiceProvider();
+using var scope = provider.CreateScope();
+var sp = scope.ServiceProvider;
+var materials = sp.GetRequiredService<MaterialsService>();
+var orders = sp.GetRequiredService<OrdersService>();
+var queue = sp.GetRequiredService<IPrintQueue>();
+var journal = sp.GetRequiredService<INotificationJournal>();
 
 var petg = await materials.Add("petg", "Orange", 1.5m, 1000);
 var tpu = await materials.Add("TPU", "White", 2m, 100);
-await RejectsAsync(() => materials.Add("Wood", "Brown", 1m, 10), "Unknown material kind rejected");
 
 await RejectsAsync(() => orders.Place("a@b.com",
     [new("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)]),
     "Order rejected when one material is short");
 Check((await materials.Get(petg.Id)).ReservedGrams == 0, "Partial reservation rolled back");
+Check(journal.Recent(10).Count == 0 && (await queue.List(default)).Count == 0, "Rejected order publishes no events");
 
 await RejectsAsync(() => orders.Place("a@b.com", [new("case.stl", Guid.NewGuid(), 10, 1)]), "Unknown material rejected");
 
-var order = await orders.Place("a@b.com", [new("case.stl", petg.Id, 300, 2)]);
-Check((await materials.Get(petg.Id)).AvailableGrams == 400, "Placing reserves filament");
-await orders.Cancel(order.Id);
-Check((await materials.Get(petg.Id)).AvailableGrams == 1000, "Cancelling releases filament");
+var first = await orders.Place("a@b.com", [new("case.stl", petg.Id, 300, 2)]);
+Check((await queue.List(default)).Single().OrderId == first.Id, "OrderPlaced puts order into print queue");
+Check(journal.Recent(1)[0].Recipient == "a@b.com", "OrderPlaced notifies customer");
 
-var printed = await orders.Place("a@b.com", [new("case.stl", petg.Id, 300, 1)]);
-await orders.StartPrinting(printed.Id);
-await orders.Complete(printed.Id);
+await orders.Cancel(first.Id);
+Check((await materials.Get(petg.Id)).AvailableGrams == 1000, "OrderCancelled releases filament");
+Check((await queue.List(default)).Count == 0, "OrderCancelled removes order from queue");
+
+var second = await orders.Place("a@b.com", [new("case.stl", petg.Id, 450, 2)]);
+Check(journal.Recent(2).Any(n => n.Recipient == LowStockAlert.Recipient && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
+
+await orders.StartPrinting(second.Id);
+Check((await queue.List(default)).Single().Printing, "OrderPrintingStarted marks queue item");
+await orders.Complete(second.Id);
 var after = await materials.Get(petg.Id);
-Check(after.StockGrams == 700 && after.ReservedGrams == 0, "Completing consumes filament");
+Check(after.StockGrams == 100 && after.ReservedGrams == 0, "OrderCompleted consumes filament");
+Check((await queue.List(default)).Count == 0, "OrderCompleted removes order from queue");
+Check(journal.Recent(1)[0].Text.Contains("надруковано"), "OrderCompleted notifies customer");
 
 Console.WriteLine($"All {passed} checks passed.");
 

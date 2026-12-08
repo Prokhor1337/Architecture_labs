@@ -1,4 +1,5 @@
 using PrintStudio.Application.Common;
+using PrintStudio.Application.Common.Events;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 namespace PrintStudio.Application.Materials;
@@ -6,7 +7,7 @@ namespace PrintStudio.Application.Materials;
 public sealed record MaterialDto(Guid Id, string Kind, string Color, decimal PricePerGram,
     int StockGrams, int ReservedGrams, int AvailableGrams);
 
-public sealed class MaterialsService(IMaterialRepository materials)
+public sealed class MaterialsService(IMaterialRepository materials, IDomainEventPublisher events)
 {
     public async Task<IReadOnlyList<MaterialDto>> List(CancellationToken ct = default) =>
         (await materials.List(ct)).OrderBy(m => m.Kind).ThenBy(m => m.Color).Select(ToDto).ToArray();
@@ -40,6 +41,7 @@ public sealed class MaterialsService(IMaterialRepository materials)
         var material = await Load(id, ct);
         action(material);
         await materials.Update(material, ct);
+        await events.Publish(material.DequeueEvents(), ct);
         return ToDto(material);
     }
 

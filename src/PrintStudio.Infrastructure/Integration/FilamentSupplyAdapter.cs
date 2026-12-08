@@ -18,9 +18,6 @@ public sealed class FilamentSupplyAdapter(MaterialsService materials) : IFilamen
     public Task Release(Guid materialId, int grams, CancellationToken ct) =>
         Call(() => materials.Release(materialId, grams, ct));
 
-    public Task Consume(Guid materialId, int grams, CancellationToken ct) =>
-        Call(() => materials.Consume(materialId, grams, ct));
-
     private static async Task<MaterialDto> Call(Func<Task<MaterialDto>> action)
     {
         try { return await action(); }

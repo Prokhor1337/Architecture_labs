@@ -1,8 +1,10 @@
 using PrintStudio.Domain.Common;
 namespace PrintStudio.Domain.Materials;
 
-public sealed class Material : Entity
+public sealed class Material : AggregateRoot
 {
+    public const int LowStockGrams = 200;
+
     public MaterialKind Kind { get; }
     public string Color { get; }
     public Money PricePerGram { get; }
@@ -37,7 +39,10 @@ public sealed class Material : Entity
         RequirePositive(grams);
         if (grams > AvailableGrams)
             throw new DomainException($"Недостатньо матеріалу {Title}: доступно {AvailableGrams} г, потрібно {grams} г.");
+        var before = AvailableGrams;
         ReservedGrams += grams;
+        if (before >= LowStockGrams && AvailableGrams < LowStockGrams)
+            Raise(new MaterialRunningLow(Id, Title, AvailableGrams));
     }
 
     public void Release(int grams)
