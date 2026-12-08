@@ -9,7 +9,8 @@ public sealed class OrdersService(
     FilamentReserver reserver,
     IEnumerable<IDiscountRule> discountRules,
     IClock clock,
-    IDomainEventPublisher events)
+    IDomainEventPublisher events,
+    IOrderMapper mapper)
 {
     public async Task<OrderDto> Place(string? customer, IReadOnlyList<OrderItemRequest>? items, CancellationToken ct = default)
     {
@@ -18,7 +19,7 @@ public sealed class OrdersService(
         await reserver.ReserveAll(order, ct);
         await orders.Add(order, ct);
         await events.Publish(order.DequeueEvents(), ct);
-        return OrderMapper.ToDto(order);
+        return mapper.ToDto(order);
     }
 
     public Task<OrderDto> StartPrinting(Guid id, CancellationToken ct = default) => Change(id, o => o.StartPrinting(), ct);
@@ -33,6 +34,6 @@ public sealed class OrdersService(
         action(order);
         await orders.Update(order, ct);
         await events.Publish(order.DequeueEvents(), ct);
-        return OrderMapper.ToDto(order);
+        return mapper.ToDto(order);
     }
 }

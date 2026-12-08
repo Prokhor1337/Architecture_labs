@@ -4,6 +4,7 @@ using PrintStudio.Application.Orders;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PrintStudio.Application.Notifications;
 using PrintStudio.Application.Production;
@@ -23,6 +24,12 @@ void Rejects(Action action, string name)
     try { action(); }
     catch (DomainException) { Check(true, name); return; }
     throw new Exception($"FAIL: {name}: operation was accepted");
+}
+
+bool Throws(Action action)
+{
+    try { action(); return false; }
+    catch (DomainException) { return true; }
 }
 
 async Task RejectsAsync(Func<Task> action, string name)
@@ -89,8 +96,29 @@ abs.Reserve(100);
 abs.Reserve(10);
 Check(abs.Events.OfType<MaterialRunningLow>().Single().AvailableGrams == 150, "MaterialRunningLow raised once when crossing 200 g");
 
-var services = new ServiceCollection().AddPrintStudio().AddSingleton<IClock>(new FixedClock(now));
-using var provider = services.BuildServiceProvider();
+var configuration = new ConfigurationBuilder()
+    .AddInMemoryCollection(new Dictionary<string, string?> { ["Studio:WarehouseEmail"] = "stock@test.local" })
+    .Build();
+var services = new ServiceCollection().AddPrintStudio(configuration).AddSingleton<IClock>(new FixedClock(now));
+using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+Check(true, "Container validated: lifetimes and registrations");
+
+var classes = new[] { typeof(PrintOrder), typeof(OrdersService), typeof(DependencyInjection) }
+    .SelectMany(t => t.Assembly.GetTypes()).Where(t => t is { IsClass: true, IsAbstract: false });
+Check(!classes.Any(t => t.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IServiceProvider)))),
+    "No class receives IServiceProvider");
+
+using (var a = provider.CreateScope())
+using (var b = provider.CreateScope())
+{
+    Check(!ReferenceEquals(a.ServiceProvider.GetRequiredService<OrdersService>(), b.ServiceProvider.GetRequiredService<OrdersService>()),
+        "Scoped services are separate per request");
+    Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<INotificationJournal>(), b.ServiceProvider.GetRequiredService<INotificationSender>()),
+        "Notification journal is one singleton for both roles");
+}
+
+Check(Throws(() => new ServiceCollection().AddPrintStudio(new ConfigurationBuilder().Build())), "Missing warehouse email rejected at startup");
+
 using var scope = provider.CreateScope();
 var sp = scope.ServiceProvider;
 var materials = sp.GetRequiredService<IMaterialCatalog>();
@@ -121,7 +149,7 @@ Check((await materials.Get(petg.Id)).AvailableGrams == 1000, "OrderCancelled rel
 Check((await queue.List(default)).Count == 0, "OrderCancelled removes order from queue");
 
 var second = await orders.Place("a@b.com", [new("case.stl", petg.Id, 450, 2)]);
-Check(journal.Recent(2).Any(n => n.Recipient == LowStockAlert.Recipient && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
+Check(journal.Recent(2).Any(n => n.Recipient == "stock@test.local" && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
 
 await orders.StartPrinting(second.Id);
 Check((await queue.List(default)).Single().Printing, "OrderPrintingStarted marks queue item");

@@ -1,11 +1,11 @@
 using PrintStudio.Application.Common;
 namespace PrintStudio.Application.Orders;
 
-public sealed class OrderQueries(IPrintOrderRepository orders)
+public sealed class OrderQueries(IPrintOrderRepository orders, IOrderMapper mapper)
 {
     public async Task<IReadOnlyList<OrderDto>> List(CancellationToken ct = default) =>
-        (await orders.List(ct)).OrderByDescending(o => o.PlacedAt).Select(OrderMapper.ToDto).ToArray();
+        (await orders.List(ct)).OrderByDescending(o => o.PlacedAt).Select(mapper.ToDto).ToArray();
 
     public async Task<OrderDto> Get(Guid id, CancellationToken ct = default) =>
-        OrderMapper.ToDto(await orders.Find(id, ct) ?? throw new NotFoundException("Замовлення не знайдено."));
+        mapper.ToDto(await orders.Find(id, ct) ?? throw new NotFoundException("Замовлення не знайдено."));
 }

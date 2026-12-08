@@ -10,9 +10,14 @@ public sealed record OrderDto(Guid Id, string Customer, string Status, DateTimeO
     IReadOnlyList<OrderLineDto> Lines, int TotalGrams, decimal MaterialCost, decimal Discount,
     string? DiscountReason, decimal SetupCost, decimal Total);
 
-public static class OrderMapper
+public interface IOrderMapper
 {
-    public static OrderDto ToDto(PrintOrder o) => new(o.Id, o.Customer.Value, o.Status.ToString(), o.PlacedAt,
+    OrderDto ToDto(PrintOrder order);
+}
+
+public sealed class OrderMapper : IOrderMapper
+{
+    public OrderDto ToDto(PrintOrder o) => new(o.Id, o.Customer.Value, o.Status.ToString(), o.PlacedAt,
         o.Lines.Select(l => new OrderLineDto(l.Model.Name, l.MaterialId, l.MaterialTitle, l.GramsPerPiece,
             l.Quantity, l.PricePerGram.Amount, l.MaterialCost.Amount)).ToArray(),
         o.TotalGrams, o.MaterialCost.Amount, o.Discount.Amount, o.AppliedDiscount?.Name,

@@ -4,7 +4,12 @@ using PrintStudio.Infrastructure;
 using PrintStudio.WebApi.Endpoints;
 
 var builder = WebApplication.CreateBuilder(args);
-builder.Services.AddPrintStudio();
+builder.Host.UseDefaultServiceProvider(options =>
+{
+    options.ValidateScopes = true;
+    options.ValidateOnBuild = true;
+});
+builder.Services.AddPrintStudio(builder.Configuration);
 
 var app = builder.Build();
 

@@ -1,10 +1,13 @@
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using PrintStudio.Application.Common;
 using PrintStudio.Application.Common.Events;
 using PrintStudio.Application.Materials;
 using PrintStudio.Application.Notifications;
 using PrintStudio.Application.Orders;
 using PrintStudio.Application.Production;
+using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
 using PrintStudio.Infrastructure.Events;
@@ -16,45 +19,88 @@ namespace PrintStudio.Infrastructure;
 
 public static class DependencyInjection
 {
-    public static IServiceCollection AddPrintStudio(this IServiceCollection services)
+    public static IServiceCollection AddPrintStudio(this IServiceCollection services, IConfiguration configuration) =>
+        services
+            .AddStudioSettings(configuration)
+            .AddPersistence()
+            .AddMaterialsContext()
+            .AddOrdersContext()
+            .AddNotifications()
+            .AddEvents();
+
+    private static IServiceCollection AddStudioSettings(this IServiceCollection services, IConfiguration configuration)
     {
+        var contacts = configuration.GetSection("Studio").Get<StudioContacts>() ?? new StudioContacts();
+        _ = new Email(contacts.WarehouseEmail);
+        services.AddSingleton(contacts);
         services.AddSingleton<IClock, SystemClock>();
+        return services;
+    }
+
+    private static IServiceCollection AddPersistence(this IServiceCollection services)
+    {
         services.AddSingleton<IMaterialRepository, InMemoryMaterialRepository>();
         services.AddSingleton<IPrintOrderRepository, InMemoryPrintOrderRepository>();
         services.AddSingleton<InMemoryPrintQueue>();
         services.AddSingleton<IPrintQueueWriter>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
         services.AddSingleton<IPrintQueueReader>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
-        services.AddSingleton<JournalNotificationSender>();
-        services.AddSingleton<INotificationSender>(sp => sp.GetRequiredService<JournalNotificationSender>());
-        services.AddSingleton<INotificationJournal>(sp => sp.GetRequiredService<JournalNotificationSender>());
+        return services;
+    }
 
-        services.AddScoped<IDomainEventPublisher, InProcessEventPublisher>();
+    private static IServiceCollection AddMaterialsContext(this IServiceCollection services)
+    {
         services.AddScoped<MaterialsService>();
         services.AddScoped<IMaterialCatalog>(sp => sp.GetRequiredService<MaterialsService>());
         services.AddScoped<IMaterialStock>(sp => sp.GetRequiredService<MaterialsService>());
+        return services;
+    }
 
+    private static IServiceCollection AddOrdersContext(this IServiceCollection services)
+    {
         services.AddScoped<FilamentSupplyAdapter>();
         services.AddScoped<IFilamentPricing>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
         services.AddScoped<IFilamentReservation>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
-
         services.AddSingleton<IDiscountRule, BulkWeightDiscount>();
         services.AddSingleton<IDiscountRule, BatchSizeDiscount>();
+        services.AddSingleton<IOrderMapper, OrderMapper>();
         services.AddScoped<OrderLineFactory>();
         services.AddScoped<FilamentReserver>();
         services.AddScoped<OrdersService>();
         services.AddScoped<OrderQueries>();
+        return services;
+    }
 
-        services.AddScoped<IDomainEventHandler<OrderCompleted>, FilamentOnOrderFinished>();
-        services.AddScoped<IDomainEventHandler<OrderCancelled>, FilamentOnOrderFinished>();
-        services.AddScoped<IDomainEventHandler<OrderPlaced>, PrintQueueProjection>();
-        services.AddScoped<IDomainEventHandler<OrderPrintingStarted>, PrintQueueProjection>();
-        services.AddScoped<IDomainEventHandler<OrderCompleted>, PrintQueueProjection>();
-        services.AddScoped<IDomainEventHandler<OrderCancelled>, PrintQueueProjection>();
-        services.AddScoped<IDomainEventHandler<OrderPlaced>, CustomerNotifications>();
-        services.AddScoped<IDomainEventHandler<OrderCompleted>, CustomerNotifications>();
-        services.AddScoped<IDomainEventHandler<OrderCancelled>, CustomerNotifications>();
-        services.AddScoped<IDomainEventHandler<MaterialRunningLow>, LowStockAlert>();
+    private static IServiceCollection AddNotifications(this IServiceCollection services)
+    {
+        services.AddSingleton<JournalNotificationSender>();
+        services.AddSingleton<INotificationSender>(sp => sp.GetRequiredService<JournalNotificationSender>());
+        services.AddSingleton<INotificationJournal>(sp => sp.GetRequiredService<JournalNotificationSender>());
+        return services;
+    }
 
+    private static IServiceCollection AddEvents(this IServiceCollection services)
+    {
+        services.AddScoped<Func<IEnumerable<IEventSubscription>>>(sp => sp.GetServices<IEventSubscription>);
+        services.AddScoped<IDomainEventPublisher, InProcessEventPublisher>();
+        return services
+            .AddEventHandler<OrderCompleted, FilamentOnOrderFinished>()
+            .AddEventHandler<OrderCancelled, FilamentOnOrderFinished>()
+            .AddEventHandler<OrderPlaced, PrintQueueProjection>()
+            .AddEventHandler<OrderPrintingStarted, PrintQueueProjection>()
+            .AddEventHandler<OrderCompleted, PrintQueueProjection>()
+            .AddEventHandler<OrderCancelled, PrintQueueProjection>()
+            .AddEventHandler<OrderPlaced, CustomerNotifications>()
+            .AddEventHandler<OrderCompleted, CustomerNotifications>()
+            .AddEventHandler<OrderCancelled, CustomerNotifications>()
+            .AddEventHandler<MaterialRunningLow, LowStockAlert>();
+    }
+
+    private static IServiceCollection AddEventHandler<TEvent, THandler>(this IServiceCollection services)
+        where TEvent : IDomainEvent
+        where THandler : class, IDomainEventHandler<TEvent>
+    {
+        services.TryAddScoped<THandler>();
+        services.AddScoped<IEventSubscription, EventSubscription<TEvent, THandler>>();
         return services;
     }
 }
