@@ -14,6 +14,10 @@ public sealed class ErrorHandlingMiddleware(RequestDelegate next)
         {
             await Problem(context, StatusCodes.Status422UnprocessableEntity, "Порушено бізнес-правило", ex.Message);
         }
+        catch (ConcurrencyConflictException ex)
+        {
+            await Problem(context, StatusCodes.Status409Conflict, "Конфлікт змін", ex.Message);
+        }
         catch (NotFoundException ex)
         {
             await Problem(context, StatusCodes.Status404NotFound, "Не знайдено", ex.Message);

@@ -1,15 +1,14 @@
 using PrintStudio.Application.Common;
-using PrintStudio.Application.Common.Events;
 using PrintStudio.Domain.Orders;
 namespace PrintStudio.Application.Orders;
 
 public sealed class OrdersService(
     IPrintOrderRepository orders,
+    IUnitOfWork unitOfWork,
     OrderLineFactory lineFactory,
     FilamentReserver reserver,
     IEnumerable<IDiscountRule> discountRules,
     IClock clock,
-    IDomainEventPublisher events,
     IOrderMapper mapper)
 {
     public async Task<OrderDto> Place(string? customer, IReadOnlyList<OrderItemRequest>? items, CancellationToken ct = default)
@@ -17,8 +16,8 @@ public sealed class OrdersService(
         var lines = await lineFactory.Create(items, ct);
         var order = PrintOrder.Place(new Email(customer), lines, clock.Now, discountRules);
         await reserver.ReserveAll(order, ct);
-        await orders.Add(order, ct);
-        await events.Publish(order.DequeueEvents(), ct);
+        orders.Add(order);
+        await unitOfWork.Commit(ct);
         return mapper.ToDto(order);
     }
 
@@ -30,10 +29,9 @@ public sealed class OrdersService(
 
     private async Task<OrderDto> Change(Guid id, Action<PrintOrder> action, CancellationToken ct)
     {
-        var order = await orders.Find(id, ct) ?? throw new NotFoundException("Замовлення не знайдено.");
+        var order = await orders.FindById(id, ct) ?? throw new NotFoundException("Замовлення не знайдено.");
         action(order);
-        await orders.Update(order, ct);
-        await events.Publish(order.DequeueEvents(), ct);
+        await unitOfWork.Commit(ct);
         return mapper.ToDto(order);
     }
 }

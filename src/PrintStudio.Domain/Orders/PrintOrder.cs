@@ -20,6 +20,12 @@ public sealed class PrintOrder : AggregateRoot
     public Money Discount => AppliedDiscount?.Amount ?? Money.Zero;
     public Money Total => MaterialCost - Discount + SetupCost;
 
+    private PrintOrder()
+    {
+        Customer = null!;
+        _lines = [];
+    }
+
     private PrintOrder(Email customer, List<OrderLine> lines, DateTimeOffset placedAt, AppliedDiscount? discount)
     {
         Customer = customer;

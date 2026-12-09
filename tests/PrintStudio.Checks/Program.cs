@@ -9,6 +9,8 @@ using Microsoft.Extensions.DependencyInjection;
 using PrintStudio.Application.Notifications;
 using PrintStudio.Application.Production;
 using PrintStudio.Infrastructure;
+using PrintStudio.Infrastructure.Events;
+using PrintStudio.Infrastructure.Persistence;
 
 var passed = 0;
 
@@ -96,17 +98,25 @@ abs.Reserve(100);
 abs.Reserve(10);
 Check(abs.Events.OfType<MaterialRunningLow>().Single().AvailableGrams == 150, "MaterialRunningLow raised once when crossing 200 g");
 
-var configuration = new ConfigurationBuilder()
-    .AddInMemoryCollection(new Dictionary<string, string?> { ["Studio:WarehouseEmail"] = "stock@test.local" })
-    .Build();
+var dbPath = Path.Combine(Path.GetTempPath(), $"printstudio-checks-{Guid.NewGuid():N}.db");
+var settings = new Dictionary<string, string?>
+{
+    ["Studio:WarehouseEmail"] = "stock@test.local",
+    ["ConnectionStrings:PrintStudio"] = $"Data Source={dbPath};Pooling=False"
+};
+var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
 var services = new ServiceCollection().AddPrintStudio(configuration).AddSingleton<IClock>(new FixedClock(now));
-using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
-Check(true, "Container validated: lifetimes and registrations");
+await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
+await provider.EnsurePrintStudioDatabase();
+Check(true, "Container validated, SQLite database created");
 
 var classes = new[] { typeof(PrintOrder), typeof(OrdersService), typeof(DependencyInjection) }
     .SelectMany(t => t.Assembly.GetTypes()).Where(t => t is { IsClass: true, IsAbstract: false });
 Check(!classes.Any(t => t.GetConstructors().Any(c => c.GetParameters().Any(p => p.ParameterType == typeof(IServiceProvider)))),
     "No class receives IServiceProvider");
+var appTypes = typeof(OrdersService).Assembly.GetTypes().Concat(typeof(PrintOrder).Assembly.GetTypes());
+Check(!appTypes.Any(t => t.GetConstructors().SelectMany(c => c.GetParameters()).Any(p => p.ParameterType.Namespace?.StartsWith("Microsoft.EntityFrameworkCore") == true)),
+    "Application and Domain do not depend on EF Core");
 
 using (var a = provider.CreateScope())
 using (var b = provider.CreateScope())
@@ -115,51 +125,104 @@ using (var b = provider.CreateScope())
         "Scoped services are separate per request");
     Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<INotificationJournal>(), b.ServiceProvider.GetRequiredService<INotificationSender>()),
         "Notification journal is one singleton for both roles");
+    Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<IMaterialCatalog>(), a.ServiceProvider.GetRequiredService<IMaterialStock>()),
+        "Catalog and stock roles share one scoped service");
 }
 
 Check(Throws(() => new ServiceCollection().AddPrintStudio(new ConfigurationBuilder().Build())), "Missing warehouse email rejected at startup");
 
-using var scope = provider.CreateScope();
-var sp = scope.ServiceProvider;
-var materials = sp.GetRequiredService<IMaterialCatalog>();
-var orders = sp.GetRequiredService<OrdersService>();
-var queue = sp.GetRequiredService<IPrintQueueReader>();
-var queries = sp.GetRequiredService<OrderQueries>();
-Check(ReferenceEquals(materials, sp.GetRequiredService<IMaterialStock>()), "Catalog and stock roles share one scoped service");
-var journal = sp.GetRequiredService<INotificationJournal>();
+async Task<T> Request<T>(Func<IServiceProvider, Task<T>> action)
+{
+    await using var requestScope = provider.CreateAsyncScope();
+    return await action(requestScope.ServiceProvider);
+}
 
-var petg = await materials.Add("petg", "Orange", 1.5m, 1000);
-var tpu = await materials.Add("TPU", "White", 2m, 100);
+var journal = provider.GetRequiredService<INotificationJournal>();
+Task<MaterialDto> Material(Guid id) => Request(sp => sp.GetRequiredService<IMaterialCatalog>().Get(id));
+Task<IReadOnlyList<QueueItem>> Queue() => Request(sp => sp.GetRequiredService<IPrintQueueReader>().List(default));
+Task<OrderDto> Place(params OrderItemRequest[] items) => Request(sp => sp.GetRequiredService<OrdersService>().Place("a@b.com", items));
+Task<OrderDto> Act(Func<OrdersService, Task<OrderDto>> action) => Request(sp => action(sp.GetRequiredService<OrdersService>()));
 
-await RejectsAsync(() => orders.Place("a@b.com",
-    [new("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)]),
+var petg = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add("petg", "Orange", 1.5m, 1000));
+var tpu = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add("TPU", "White", 2m, 100));
+Check((await Material(petg.Id)).StockGrams == 1000, "Material saved and loaded from database");
+
+await RejectsAsync(() => Place(new OrderItemRequest("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)),
     "Order rejected when one material is short");
-Check((await materials.Get(petg.Id)).ReservedGrams == 0, "Partial reservation rolled back");
-Check(journal.Recent(10).Count == 0 && (await queue.List(default)).Count == 0, "Rejected order publishes no events");
+Check((await Material(petg.Id)).ReservedGrams == 0, "Unit of Work saved nothing for failed order");
+Check((await Request(sp => sp.GetRequiredService<OrderQueries>().List())).Count == 0, "Failed order not stored");
+Check(journal.Recent(10).Count == 0 && (await Queue()).Count == 0, "Rejected order publishes no events");
 
-await RejectsAsync(() => orders.Place("a@b.com", [new("case.stl", Guid.NewGuid(), 10, 1)]), "Unknown material rejected");
+await RejectsAsync(() => Place(new OrderItemRequest("case.stl", Guid.NewGuid(), 10, 1)), "Unknown material rejected");
 
-var first = await orders.Place("a@b.com", [new("case.stl", petg.Id, 300, 2)]);
-Check((await queries.Get(first.Id)).Lines[0].Material == "PETG Orange", "Order keeps material title snapshot");
-Check((await queue.List(default)).Single().OrderId == first.Id, "OrderPlaced puts order into print queue");
+var first = await Place(new OrderItemRequest("case.stl", petg.Id, 300, 2));
+var loaded = await Request(sp => sp.GetRequiredService<OrderQueries>().Get(first.Id));
+Check(loaded.Lines[0].Material == "PETG Orange" && loaded.Total == first.Total && loaded.Customer == "a@b.com",
+    "Order with lines and value objects restored from database");
+Check((await Material(petg.Id)).ReservedGrams == 600, "Order and reservation saved together");
+Check((await Queue()).Single().OrderId == first.Id, "OrderPlaced puts order into print queue table");
 Check(journal.Recent(1)[0].Recipient == "a@b.com", "OrderPlaced notifies customer");
 
-await orders.Cancel(first.Id);
-Check((await materials.Get(petg.Id)).AvailableGrams == 1000, "OrderCancelled releases filament");
-Check((await queue.List(default)).Count == 0, "OrderCancelled removes order from queue");
+await Act(o => o.Cancel(first.Id));
+Check((await Material(petg.Id)).AvailableGrams == 1000, "OrderCancelled releases filament");
+Check((await Queue()).Count == 0, "OrderCancelled removes order from queue");
 
-var second = await orders.Place("a@b.com", [new("case.stl", petg.Id, 450, 2)]);
+var second = await Place(new OrderItemRequest("case.stl", petg.Id, 450, 2));
 Check(journal.Recent(2).Any(n => n.Recipient == "stock@test.local" && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
 
-await orders.StartPrinting(second.Id);
-Check((await queue.List(default)).Single().Printing, "OrderPrintingStarted marks queue item");
-await orders.Complete(second.Id);
-var after = await materials.Get(petg.Id);
+await Act(o => o.StartPrinting(second.Id));
+Check((await Queue()).Single().Printing, "OrderPrintingStarted marks queue item");
+await Act(o => o.Complete(second.Id));
+var after = await Material(petg.Id);
 Check(after.StockGrams == 100 && after.ReservedGrams == 0, "OrderCompleted consumes filament");
-Check((await queue.List(default)).Count == 0, "OrderCompleted removes order from queue");
+Check((await Queue()).Count == 0, "OrderCompleted removes order from queue");
 Check(journal.Recent(1)[0].Text.Contains("надруковано"), "OrderCompleted notifies customer");
+Check((await Request(sp => sp.GetRequiredService<OrderQueries>().Get(second.Id))).Status == "Completed", "Status change persisted");
+
+await using (var a = provider.CreateAsyncScope())
+await using (var b = provider.CreateAsyncScope())
+{
+    var stockA = a.ServiceProvider.GetRequiredService<IMaterialStock>();
+    var stockB = b.ServiceProvider.GetRequiredService<IMaterialStock>();
+    await stockA.Reserve(tpu.Id, 10);
+    await stockB.Reserve(tpu.Id, 20);
+    await a.ServiceProvider.GetRequiredService<IUnitOfWork>().Commit(default);
+    var conflict = false;
+    try { await b.ServiceProvider.GetRequiredService<IUnitOfWork>().Commit(default); }
+    catch (ConcurrencyConflictException) { conflict = true; }
+    Check(conflict, "Concurrent change of the same material detected");
+}
+Check((await Material(tpu.Id)).ReservedGrams == 10, "Only the first concurrent change saved");
+
+await using (var fresh = new ServiceCollection().AddPrintStudio(configuration).BuildServiceProvider())
+await using (var freshScope = fresh.CreateAsyncScope())
+    Check((await freshScope.ServiceProvider.GetRequiredService<OrderQueries>().List()).Count == 2, "Data survives application restart");
+
+var third = await Place(new OrderItemRequest("cap.stl", petg.Id, 20, 1));
+await using (var failing = new ServiceCollection().AddPrintStudio(configuration)
+    .AddScoped<IEventSubscription, FailingSubscription>().BuildServiceProvider())
+await using (var failingScope = failing.CreateAsyncScope())
+{
+    var failed = false;
+    try { await failingScope.ServiceProvider.GetRequiredService<OrdersService>().StartPrinting(third.Id); }
+    catch (InvalidOperationException) { failed = true; }
+    Check(failed, "Handler failure is reported to the caller");
+}
+Check((await Request(sp => sp.GetRequiredService<OrderQueries>().Get(third.Id))).Status == "Placed"
+    && !(await Queue()).Single(q => q.OrderId == third.Id).Printing,
+    "Handler failure rolls back the whole operation");
+
+File.Delete(dbPath);
 
 Console.WriteLine($"All {passed} checks passed.");
+
+sealed class FailingSubscription : IEventSubscription
+{
+    public bool Accepts(IDomainEvent domainEvent) => domainEvent is OrderPrintingStarted;
+
+    public Task Deliver(IDomainEvent domainEvent, CancellationToken ct) =>
+        throw new InvalidOperationException("Обробник недоступний.");
+}
 
 sealed class FixedClock(DateTimeOffset now) : IClock
 {

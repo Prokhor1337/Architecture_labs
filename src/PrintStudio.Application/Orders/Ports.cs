@@ -3,10 +3,9 @@ namespace PrintStudio.Application.Orders;
 
 public interface IPrintOrderRepository
 {
-    Task<PrintOrder?> Find(Guid id, CancellationToken ct);
-    Task<IReadOnlyList<PrintOrder>> List(CancellationToken ct);
-    Task Add(PrintOrder order, CancellationToken ct);
-    Task Update(PrintOrder order, CancellationToken ct);
+    Task<PrintOrder?> FindById(Guid id, CancellationToken ct);
+    Task<IReadOnlyList<PrintOrder>> ListAll(CancellationToken ct);
+    void Add(PrintOrder order);
 }
 
 public sealed record FilamentOffer(Guid MaterialId, string Title, decimal PricePerGram);

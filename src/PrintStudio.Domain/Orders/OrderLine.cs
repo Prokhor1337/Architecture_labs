@@ -19,6 +19,13 @@ public sealed class OrderLine : Entity
     public static Money CostOf(IEnumerable<OrderLine> lines) =>
         lines.Aggregate(Money.Zero, (sum, l) => sum + l.MaterialCost);
 
+    private OrderLine()
+    {
+        Model = null!;
+        MaterialTitle = "";
+        PricePerGram = Money.Zero;
+    }
+
     public OrderLine(ModelFile model, Guid materialId, string materialTitle, int gramsPerPiece, int quantity, Money pricePerGram)
     {
         ArgumentNullException.ThrowIfNull(model);

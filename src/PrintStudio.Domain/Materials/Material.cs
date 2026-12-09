@@ -13,6 +13,12 @@ public sealed class Material : AggregateRoot
     public int AvailableGrams => StockGrams - ReservedGrams;
     public string Title => $"{Kind} {Color}";
 
+    private Material()
+    {
+        Color = "";
+        PricePerGram = Money.Zero;
+    }
+
     public Material(MaterialKind kind, string? color, Money pricePerGram, int stockGrams)
     {
         var trimmed = color?.Trim() ?? "";

@@ -1,3 +1,4 @@
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -22,7 +23,7 @@ public static class DependencyInjection
     public static IServiceCollection AddPrintStudio(this IServiceCollection services, IConfiguration configuration) =>
         services
             .AddStudioSettings(configuration)
-            .AddPersistence()
+            .AddPersistence(configuration)
             .AddMaterialsContext()
             .AddOrdersContext()
             .AddNotifications()
@@ -37,13 +38,17 @@ public static class DependencyInjection
         return services;
     }
 
-    private static IServiceCollection AddPersistence(this IServiceCollection services)
+    private static IServiceCollection AddPersistence(this IServiceCollection services, IConfiguration configuration)
     {
-        services.AddSingleton<IMaterialRepository, InMemoryMaterialRepository>();
-        services.AddSingleton<IPrintOrderRepository, InMemoryPrintOrderRepository>();
-        services.AddSingleton<InMemoryPrintQueue>();
-        services.AddSingleton<IPrintQueueWriter>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
-        services.AddSingleton<IPrintQueueReader>(sp => sp.GetRequiredService<InMemoryPrintQueue>());
+        var connectionString = configuration.GetConnectionString("PrintStudio")
+            ?? throw new InvalidOperationException("Не задано рядок підключення ConnectionStrings:PrintStudio.");
+        services.AddDbContext<PrintStudioDbContext>(options => options.UseSqlite(connectionString));
+        services.AddScoped<IUnitOfWork, EfUnitOfWork>();
+        services.AddScoped<IMaterialRepository, EfMaterialRepository>();
+        services.AddScoped<IPrintOrderRepository, EfPrintOrderRepository>();
+        services.AddScoped<EfPrintQueue>();
+        services.AddScoped<IPrintQueueWriter>(sp => sp.GetRequiredService<EfPrintQueue>());
+        services.AddScoped<IPrintQueueReader>(sp => sp.GetRequiredService<EfPrintQueue>());
         return services;
     }
 
