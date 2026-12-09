@@ -4,6 +4,8 @@ using PrintStudio.Application.Orders;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
+using System.Globalization;
+using System.Reflection;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PrintStudio.Application.Notifications;
@@ -118,6 +120,20 @@ var appTypes = typeof(OrdersService).Assembly.GetTypes().Concat(typeof(PrintOrde
 Check(!appTypes.Any(t => t.GetConstructors().SelectMany(c => c.GetParameters()).Any(p => p.ParameterType.Namespace?.StartsWith("Microsoft.EntityFrameworkCore") == true)),
     "Application and Domain do not depend on EF Core");
 
+var boundary = new[] { typeof(OrdersService), typeof(OrderQueries), typeof(IMaterialCatalog), typeof(IPrintQueueReader), typeof(INotificationJournal) };
+static IEnumerable<Type> Unwrap(Type t) => t.IsGenericType ? t.GetGenericArguments().SelectMany(Unwrap) : t.IsArray ? Unwrap(t.GetElementType()!) : [t];
+var exposed = boundary
+    .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
+    .SelectMany(m => m.GetParameters().Select(p => p.ParameterType).Append(m.ReturnType))
+    .SelectMany(Unwrap);
+Check(!exposed.Any(t => t.Assembly == typeof(PrintOrder).Assembly), "API-facing services expose no domain types");
+
+var recordMembers = new HashSet<string> { "ToString", "Equals", "GetHashCode", "Deconstruct", "<Clone>$", "PrintMembers" };
+var dtos = typeof(OrdersService).Assembly.GetTypes().Where(t => t.Name.EndsWith("Dto") || t.Name.EndsWith("Command"));
+Check(dtos.Count() >= 10 && dtos.All(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
+        .All(m => m.IsSpecialName || recordMembers.Contains(m.Name) || m.Name.StartsWith("op_"))),
+    "DTOs carry data only, no behaviour");
+
 using (var a = provider.CreateScope())
 using (var b = provider.CreateScope())
 {
@@ -138,24 +154,30 @@ async Task<T> Request<T>(Func<IServiceProvider, Task<T>> action)
 }
 
 var journal = provider.GetRequiredService<INotificationJournal>();
-Task<MaterialDto> Material(Guid id) => Request(sp => sp.GetRequiredService<IMaterialCatalog>().Get(id));
-Task<IReadOnlyList<QueueItem>> Queue() => Request(sp => sp.GetRequiredService<IPrintQueueReader>().List(default));
-Task<OrderDto> Place(params OrderItemRequest[] items) => Request(sp => sp.GetRequiredService<OrdersService>().Place("a@b.com", items));
-Task<OrderDto> Act(Func<OrdersService, Task<OrderDto>> action) => Request(sp => action(sp.GetRequiredService<OrdersService>()));
+Task<MaterialDetailsDto> Material(Guid id) => Request(sp => sp.GetRequiredService<IMaterialCatalog>().Get(id));
+Task<IReadOnlyList<QueueItemDto>> Queue() => Request(sp => sp.GetRequiredService<IPrintQueueReader>().List(default));
+Task<OrderDetailsDto> Place(params CreateOrderItem[] items) => Request(sp => sp.GetRequiredService<OrdersService>().Place(new CreateOrderCommand("a@b.com", items)));
+Task<OrderStatusDto> Act(Func<OrdersService, Task<OrderStatusDto>> action) => Request(sp => action(sp.GetRequiredService<OrdersService>()));
 
-var petg = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add("petg", "Orange", 1.5m, 1000));
-var tpu = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add("TPU", "White", 2m, 100));
+var petg = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add(new AddMaterialCommand("petg", "Orange", 1.5m, 1000)));
+var tpu = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().Add(new AddMaterialCommand("TPU", "White", 2m, 100)));
 Check((await Material(petg.Id)).StockGrams == 1000, "Material saved and loaded from database");
 
-await RejectsAsync(() => Place(new OrderItemRequest("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)),
+await RejectsAsync(() => Place(new CreateOrderItem("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)),
     "Order rejected when one material is short");
 Check((await Material(petg.Id)).ReservedGrams == 0, "Unit of Work saved nothing for failed order");
 Check((await Request(sp => sp.GetRequiredService<OrderQueries>().List())).Count == 0, "Failed order not stored");
 Check(journal.Recent(10).Count == 0 && (await Queue()).Count == 0, "Rejected order publishes no events");
 
-await RejectsAsync(() => Place(new OrderItemRequest("case.stl", Guid.NewGuid(), 10, 1)), "Unknown material rejected");
+await RejectsAsync(() => Place(new CreateOrderItem("case.stl", Guid.NewGuid(), 10, 1)), "Unknown material rejected");
 
-var first = await Place(new OrderItemRequest("case.stl", petg.Id, 300, 2));
+var first = await Place(new CreateOrderItem("case.stl", petg.Id, 300, 2));
+Check(first.Total.ToString(CultureInfo.InvariantCulture) == "930.00" && first.Lines[0].PricePerGram.ToString(CultureInfo.InvariantCulture) == "1.50",
+    "Money in DTO always has two decimals");
+var summary = (await Request(sp => sp.GetRequiredService<OrderQueries>().List())).Single();
+Check(summary.Id == first.Id && summary.Positions == 1 && summary.Total == first.Total, "Order list returns short summaries");
+var catalogItem = (await Request(sp => sp.GetRequiredService<IMaterialCatalog>().List())).First(m => m.Id == petg.Id);
+Check(catalogItem.AvailableGrams == 400, "Catalog DTO shows availability for customers");
 var loaded = await Request(sp => sp.GetRequiredService<OrderQueries>().Get(first.Id));
 Check(loaded.Lines[0].Material == "PETG Orange" && loaded.Total == first.Total && loaded.Customer == "a@b.com",
     "Order with lines and value objects restored from database");
@@ -167,7 +189,7 @@ await Act(o => o.Cancel(first.Id));
 Check((await Material(petg.Id)).AvailableGrams == 1000, "OrderCancelled releases filament");
 Check((await Queue()).Count == 0, "OrderCancelled removes order from queue");
 
-var second = await Place(new OrderItemRequest("case.stl", petg.Id, 450, 2));
+var second = await Place(new CreateOrderItem("case.stl", petg.Id, 450, 2));
 Check(journal.Recent(2).Any(n => n.Recipient == "stock@test.local" && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
 
 await Act(o => o.StartPrinting(second.Id));
@@ -198,7 +220,7 @@ await using (var fresh = new ServiceCollection().AddPrintStudio(configuration).B
 await using (var freshScope = fresh.CreateAsyncScope())
     Check((await freshScope.ServiceProvider.GetRequiredService<OrderQueries>().List()).Count == 2, "Data survives application restart");
 
-var third = await Place(new OrderItemRequest("cap.stl", petg.Id, 20, 1));
+var third = await Place(new CreateOrderItem("cap.stl", petg.Id, 20, 1));
 await using (var failing = new ServiceCollection().AddPrintStudio(configuration)
     .AddScoped<IEventSubscription, FailingSubscription>().BuildServiceProvider())
 await using (var failingScope = failing.CreateAsyncScope())

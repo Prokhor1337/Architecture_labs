@@ -1,6 +1,6 @@
 namespace PrintStudio.Application.Notifications;
 
-public sealed record Notification(DateTimeOffset SentAt, string Recipient, string Text);
+public sealed record NotificationDto(DateTimeOffset SentAt, string Recipient, string Text);
 
 public interface INotificationSender
 {
@@ -9,5 +9,5 @@ public interface INotificationSender
 
 public interface INotificationJournal
 {
-    IReadOnlyList<Notification> Recent(int count);
+    IReadOnlyList<NotificationDto> Recent(int count);
 }

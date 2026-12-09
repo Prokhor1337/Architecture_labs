@@ -1,6 +1,6 @@
 namespace PrintStudio.Application.Production;
 
-public sealed record QueueItem(Guid OrderId, DateTimeOffset QueuedAt, bool Printing);
+public sealed record QueueItemDto(Guid OrderId, DateTimeOffset QueuedAt, bool Printing);
 
 public interface IPrintQueueWriter
 {
@@ -11,5 +11,5 @@ public interface IPrintQueueWriter
 
 public interface IPrintQueueReader
 {
-    Task<IReadOnlyList<QueueItem>> List(CancellationToken ct);
+    Task<IReadOnlyList<QueueItemDto>> List(CancellationToken ct);
 }

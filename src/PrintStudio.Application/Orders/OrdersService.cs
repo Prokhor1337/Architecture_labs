@@ -11,27 +11,27 @@ public sealed class OrdersService(
     IClock clock,
     IOrderMapper mapper)
 {
-    public async Task<OrderDto> Place(string? customer, IReadOnlyList<OrderItemRequest>? items, CancellationToken ct = default)
+    public async Task<OrderDetailsDto> Place(CreateOrderCommand command, CancellationToken ct = default)
     {
-        var lines = await lineFactory.Create(items, ct);
-        var order = PrintOrder.Place(new Email(customer), lines, clock.Now, discountRules);
+        var lines = await lineFactory.Create(command.Items, ct);
+        var order = PrintOrder.Place(new Email(command.Customer), lines, clock.Now, discountRules);
         await reserver.ReserveAll(order, ct);
         orders.Add(order);
         await unitOfWork.Commit(ct);
-        return mapper.ToDto(order);
+        return mapper.ToDetails(order);
     }
 
-    public Task<OrderDto> StartPrinting(Guid id, CancellationToken ct = default) => Change(id, o => o.StartPrinting(), ct);
+    public Task<OrderStatusDto> StartPrinting(Guid id, CancellationToken ct = default) => Change(id, o => o.StartPrinting(), ct);
 
-    public Task<OrderDto> Complete(Guid id, CancellationToken ct = default) => Change(id, o => o.Complete(), ct);
+    public Task<OrderStatusDto> Complete(Guid id, CancellationToken ct = default) => Change(id, o => o.Complete(), ct);
 
-    public Task<OrderDto> Cancel(Guid id, CancellationToken ct = default) => Change(id, o => o.Cancel(), ct);
+    public Task<OrderStatusDto> Cancel(Guid id, CancellationToken ct = default) => Change(id, o => o.Cancel(), ct);
 
-    private async Task<OrderDto> Change(Guid id, Action<PrintOrder> action, CancellationToken ct)
+    private async Task<OrderStatusDto> Change(Guid id, Action<PrintOrder> action, CancellationToken ct)
     {
         var order = await orders.FindById(id, ct) ?? throw new NotFoundException("Замовлення не знайдено.");
         action(order);
         await unitOfWork.Commit(ct);
-        return mapper.ToDto(order);
+        return mapper.ToStatus(order);
     }
 }

@@ -32,9 +32,9 @@ public sealed class EfPrintQueue(PrintStudioDbContext db) : IPrintQueueWriter, I
             db.PrintQueue.Remove(entry);
     }
 
-    public async Task<IReadOnlyList<QueueItem>> List(CancellationToken ct) =>
+    public async Task<IReadOnlyList<QueueItemDto>> List(CancellationToken ct) =>
         (await db.PrintQueue.AsNoTracking().ToListAsync(ct))
             .OrderBy(e => e.QueuedAt)
-            .Select(e => new QueueItem(e.OrderId, e.QueuedAt, e.Printing))
+            .Select(e => new QueueItemDto(e.OrderId, e.QueuedAt, e.Printing))
             .ToList();
 }

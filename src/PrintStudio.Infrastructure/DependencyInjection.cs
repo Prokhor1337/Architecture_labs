@@ -54,6 +54,7 @@ public static class DependencyInjection
 
     private static IServiceCollection AddMaterialsContext(this IServiceCollection services)
     {
+        services.AddSingleton<IMaterialMapper, MaterialMapper>();
         services.AddScoped<MaterialsService>();
         services.AddScoped<IMaterialCatalog>(sp => sp.GetRequiredService<MaterialsService>());
         services.AddScoped<IMaterialStock>(sp => sp.GetRequiredService<MaterialsService>());

@@ -1,8 +1,6 @@
 using PrintStudio.Application.Orders;
 namespace PrintStudio.WebApi.Endpoints;
 
-public sealed record PlaceOrderRequest(string? Customer, List<OrderItemRequest>? Items);
-
 public static class OrdersEndpoints
 {
     public static void MapOrders(this IEndpointRouteBuilder app)
@@ -13,9 +11,9 @@ public static class OrdersEndpoints
 
         group.MapGet("/{id:guid}", (Guid id, OrderQueries queries, CancellationToken ct) => queries.Get(id, ct));
 
-        group.MapPost("/", async (PlaceOrderRequest body, OrdersService service, CancellationToken ct) =>
+        group.MapPost("/", async (CreateOrderCommand command, OrdersService service, CancellationToken ct) =>
         {
-            var order = await service.Place(body.Customer, body.Items, ct);
+            var order = await service.Place(command, ct);
             return Results.Created($"/orders/{order.Id}", order);
         });
 

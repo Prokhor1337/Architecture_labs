@@ -8,17 +8,17 @@ public sealed class FilamentSupplyAdapter(IMaterialStock stock) : IFilamentPrici
 {
     public async Task<FilamentOffer> Offer(Guid materialId, CancellationToken ct)
     {
-        var m = await Call(() => stock.Get(materialId, ct));
-        return new FilamentOffer(m.Id, $"{m.Kind} {m.Color}", m.PricePerGram);
+        var item = await Translate(() => stock.Describe(materialId, ct));
+        return new FilamentOffer(item.Id, item.Title, item.PricePerGram);
     }
 
     public Task Reserve(Guid materialId, int grams, CancellationToken ct) =>
-        Call(() => stock.Reserve(materialId, grams, ct));
+        Translate(async () => { await stock.Reserve(materialId, grams, ct); return true; });
 
     public Task Release(Guid materialId, int grams, CancellationToken ct) =>
-        Call(() => stock.Release(materialId, grams, ct));
+        Translate(async () => { await stock.Release(materialId, grams, ct); return true; });
 
-    private static async Task<MaterialDto> Call(Func<Task<MaterialDto>> action)
+    private static async Task<T> Translate<T>(Func<Task<T>> action)
     {
         try { return await action(); }
         catch (NotFoundException) { throw new DomainException("Вказаного матеріалу немає в каталозі."); }

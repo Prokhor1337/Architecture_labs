@@ -4,7 +4,7 @@ namespace PrintStudio.Application.Orders;
 
 public sealed class OrderLineFactory(IFilamentPricing pricing)
 {
-    public async Task<IReadOnlyList<OrderLine>> Create(IReadOnlyList<OrderItemRequest>? items, CancellationToken ct)
+    public async Task<IReadOnlyList<OrderLine>> Create(IReadOnlyList<CreateOrderItem>? items, CancellationToken ct)
     {
         var lines = new List<OrderLine>();
         foreach (var item in items ?? [])
