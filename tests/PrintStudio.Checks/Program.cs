@@ -128,6 +128,28 @@ var exposed = boundary
     .SelectMany(Unwrap);
 Check(!exposed.Any(t => t.Assembly == typeof(PrintOrder).Assembly), "API-facing services expose no domain types");
 
+static IEnumerable<Type> ReferencedTypes(Type t)
+{
+    const BindingFlags all = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly;
+    var direct = t.GetFields(all).Select(f => f.FieldType)
+        .Concat(t.GetProperties(all).Select(p => p.PropertyType))
+        .Concat(t.GetConstructors(all).SelectMany(c => c.GetParameters()).Select(p => p.ParameterType))
+        .Concat(t.GetMethods(all).SelectMany(m => m.GetParameters().Select(p => p.ParameterType).Append(m.ReturnType)))
+        .Concat(t.GetInterfaces())
+        .Append(t.BaseType ?? typeof(object));
+    return direct.SelectMany(Unwrap);
+}
+bool InContext(Type t, string context) => t.Namespace is { } ns && ns.StartsWith("PrintStudio.") && ns.EndsWith("." + context);
+var studioTypes = typeof(PrintOrder).Assembly.GetTypes().Concat(typeof(OrdersService).Assembly.GetTypes()).ToArray();
+Check(!studioTypes.Where(t => InContext(t, "Orders")).SelectMany(ReferencedTypes).Any(r => InContext(r, "Materials"))
+    && !studioTypes.Where(t => InContext(t, "Materials")).SelectMany(ReferencedTypes).Any(r => InContext(r, "Orders")),
+    "Orders and Materials contexts do not reference each other");
+var bridges = typeof(DependencyInjection).Assembly.GetTypes()
+    .Where(t => ReferencedTypes(t).Any(r => InContext(r, "Orders")) && ReferencedTypes(t).Any(r => InContext(r, "Materials")))
+    .Select(t => t.Namespace).Distinct().ToArray();
+Check(bridges.All(ns => ns is "PrintStudio.Infrastructure.Integration" or "PrintStudio.Infrastructure" or "PrintStudio.Infrastructure.Persistence"),
+    "Only integration and composition code connects the contexts");
+
 var recordMembers = new HashSet<string> { "ToString", "Equals", "GetHashCode", "Deconstruct", "<Clone>$", "PrintMembers" };
 var dtos = typeof(OrdersService).Assembly.GetTypes().Where(t => t.Name.EndsWith("Dto") || t.Name.EndsWith("Command"));
 Check(dtos.Count() >= 10 && dtos.All(t => t.GetMethods(BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance | BindingFlags.Static | BindingFlags.DeclaredOnly)
