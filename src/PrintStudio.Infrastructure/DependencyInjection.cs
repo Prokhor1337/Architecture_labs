@@ -1,3 +1,4 @@
+using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
@@ -26,6 +27,7 @@ public static class DependencyInjection
             .AddPersistence(configuration)
             .AddMaterialsContext()
             .AddOrdersContext()
+            .AddValidation()
             .AddNotifications()
             .AddEvents();
 
@@ -66,6 +68,7 @@ public static class DependencyInjection
         services.AddScoped<FilamentSupplyAdapter>();
         services.AddScoped<IFilamentPricing>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
         services.AddScoped<IFilamentReservation>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
+        services.AddScoped<IFilamentAvailability>(sp => sp.GetRequiredService<FilamentSupplyAdapter>());
         services.AddSingleton<IDiscountRule, BulkWeightDiscount>();
         services.AddSingleton<IDiscountRule, BatchSizeDiscount>();
         services.AddSingleton<IOrderMapper, OrderMapper>();
@@ -73,6 +76,12 @@ public static class DependencyInjection
         services.AddScoped<FilamentReserver>();
         services.AddScoped<OrdersService>();
         services.AddScoped<OrderQueries>();
+        return services;
+    }
+
+    private static IServiceCollection AddValidation(this IServiceCollection services)
+    {
+        services.AddValidatorsFromAssemblyContaining<CreateOrderCommandValidator>(ServiceLifetime.Scoped, includeInternalTypes: false);
         return services;
     }
 

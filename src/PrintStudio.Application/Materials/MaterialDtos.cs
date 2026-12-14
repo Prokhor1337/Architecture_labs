@@ -11,4 +11,4 @@ public sealed record MaterialDetailsDto(Guid Id, string Kind, string Color, deci
 
 public sealed record StockLevelDto(Guid Id, int StockGrams, int ReservedGrams, int AvailableGrams);
 
-public sealed record StockItem(Guid Id, string Title, decimal PricePerGram);
+public sealed record StockItem(Guid Id, string Title, decimal PricePerGram, int AvailableGrams);

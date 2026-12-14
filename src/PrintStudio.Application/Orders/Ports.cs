@@ -20,3 +20,10 @@ public interface IFilamentReservation
     Task Reserve(Guid materialId, int grams, CancellationToken ct);
     Task Release(Guid materialId, int grams, CancellationToken ct);
 }
+
+public sealed record FilamentStock(string Title, int AvailableGrams);
+
+public interface IFilamentAvailability
+{
+    Task<FilamentStock?> Find(Guid materialId, CancellationToken ct);
+}

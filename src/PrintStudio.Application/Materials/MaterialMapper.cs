@@ -20,5 +20,5 @@ public sealed class MaterialMapper : IMaterialMapper
 
     public StockLevelDto ToStockLevel(Material m) => new(m.Id, m.StockGrams, m.ReservedGrams, m.AvailableGrams);
 
-    public StockItem ToStockItem(Material m) => new(m.Id, m.Title, m.PricePerGram.Amount);
+    public StockItem ToStockItem(Material m) => new(m.Id, m.Title, m.PricePerGram.Amount, m.AvailableGrams);
 }

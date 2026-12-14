@@ -6,6 +6,7 @@ using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
 using System.Globalization;
 using System.Reflection;
+using FluentValidation;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using PrintStudio.Application.Notifications;
@@ -100,6 +101,32 @@ abs.Reserve(100);
 abs.Reserve(10);
 Check(abs.Events.OfType<MaterialRunningLow>().Single().AvailableGrams == 150, "MaterialRunningLow raised once when crossing 200 g");
 
+var knownMaterial = Guid.NewGuid();
+var validator = new CreateOrderCommandValidator(new FakeAvailability(knownMaterial, 500));
+CreateOrderItem Item(string file = "case.stl", int grams = 100, int qty = 1, Guid? material = null) =>
+    new(file, material ?? knownMaterial, grams, qty);
+async Task<string[]> Errors(CreateOrderCommand command) =>
+    (await validator.ValidateAsync(command)).Errors.Select(e => $"{e.PropertyName}: {e.ErrorMessage}").ToArray();
+
+Check((await Errors(new("client@mail.com", [Item()]))).Length == 0, "Valid order command passes validation");
+var allErrors = await Errors(new("", [Item("x.png", 0, 51)]));
+Check(allErrors.Length >= 4 && allErrors.Any(e => e.StartsWith("Customer")) && allErrors.Any(e => e.StartsWith("Items[0].ModelFile"))
+    && allErrors.Any(e => e.StartsWith("Items[0].GramsPerPiece")) && allErrors.Any(e => e.StartsWith("Items[0].Quantity")),
+    "All syntactic errors reported at once with field paths");
+Check((await Errors(new("not-an-email", [Item()]))).Single().Contains("формат"), "Email format checked");
+Check((await Errors(new("", [Item()]))).Single() == "Customer: Вкажіть електронну пошту клієнта.", "Only the first failed rule per field is reported");
+Check((await Errors(new("a@b.com", []))).Single().Contains("хоча б одну"), "Empty order rejected by validator");
+Check((await Errors(new("a@b.com", Enumerable.Range(0, 11).Select(i => Item($"m{i}.stl", 1)).ToArray()))).Any(e => e.Contains("не більше 10")),
+    "Too many positions rejected by validator");
+Check((await Errors(new("a@b.com", [Item("a.stl"), Item("A.STL")]))).Single().Contains("повторюється"), "Duplicate model and material rejected by validator");
+Check((await Errors(new("a@b.com", [Item(), Item("b.stl", material: Guid.NewGuid())]))).Single().StartsWith("Items[1].MaterialId: Такого матеріалу немає"),
+    "Semantic: unknown material reported for its position");
+Check((await Errors(new("a@b.com", [Item("a.stl", 300, 1), Item("b.stl", 100, 3)]))).Single().Contains("Недостатньо PLA Test: доступно 500 г, замовлення потребує 600 г"),
+    "Semantic: grams summed per material and compared with stock");
+Check((await new AddMaterialCommandValidator().ValidateAsync(new AddMaterialCommand("Wood", "", 0.001m, -1))).Errors.Count == 4,
+    "Material command: kind, color, price precision, stock checked");
+Check(!(await new RestockCommandValidator().ValidateAsync(new RestockCommand(0))).IsValid, "Restock of zero grams rejected");
+
 var dbPath = Path.Combine(Path.GetTempPath(), $"printstudio-checks-{Guid.NewGuid():N}.db");
 var settings = new Dictionary<string, string?>
 {
@@ -166,6 +193,12 @@ using (var b = provider.CreateScope())
     Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<IMaterialCatalog>(), a.ServiceProvider.GetRequiredService<IMaterialStock>()),
         "Catalog and stock roles share one scoped service");
 }
+
+using (var v = provider.CreateScope())
+    Check(v.ServiceProvider.GetService<IValidator<CreateOrderCommand>>() is CreateOrderCommandValidator
+        && v.ServiceProvider.GetService<IValidator<AddMaterialCommand>>() is not null
+        && v.ServiceProvider.GetService<IValidator<RestockCommand>>() is not null,
+        "Validators registered in DI for every command");
 
 Check(Throws(() => new ServiceCollection().AddPrintStudio(new ConfigurationBuilder().Build())), "Missing warehouse email rejected at startup");
 
@@ -259,6 +292,12 @@ Check((await Request(sp => sp.GetRequiredService<OrderQueries>().Get(third.Id)))
 File.Delete(dbPath);
 
 Console.WriteLine($"All {passed} checks passed.");
+
+sealed class FakeAvailability(Guid known, int grams) : IFilamentAvailability
+{
+    public Task<FilamentStock?> Find(Guid materialId, CancellationToken ct) =>
+        Task.FromResult(materialId == known ? new FilamentStock("PLA Test", grams) : null);
+}
 
 sealed class FailingSubscription : IEventSubscription
 {

@@ -4,6 +4,8 @@ namespace PrintStudio.Domain.Materials;
 public sealed class Material : AggregateRoot
 {
     public const int LowStockGrams = 200;
+    public const int MaxColorLength = 30;
+    public const decimal MaxPricePerGram = 50m;
 
     public MaterialKind Kind { get; }
     public string Color { get; }
@@ -22,9 +24,9 @@ public sealed class Material : AggregateRoot
     public Material(MaterialKind kind, string? color, Money pricePerGram, int stockGrams)
     {
         var trimmed = color?.Trim() ?? "";
-        if (trimmed.Length is < 1 or > 30)
-            throw new DomainException("Колір матеріалу: від 1 до 30 символів.");
-        if (pricePerGram.Amount is <= 0 or > 50)
+        if (trimmed.Length is < 1 or > MaxColorLength)
+            throw new DomainException($"Колір матеріалу: від 1 до {MaxColorLength} символів.");
+        if (pricePerGram.Amount is <= 0 or > MaxPricePerGram)
             throw new DomainException("Ціна за грам має бути більшою за 0 і не більшою за 50 грн.");
         if (stockGrams < 0)
             throw new DomainException("Залишок не може бути від'ємним.");
