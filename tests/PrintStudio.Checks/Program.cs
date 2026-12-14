@@ -12,6 +12,8 @@ using Microsoft.Extensions.DependencyInjection;
 using PrintStudio.Application.Notifications;
 using PrintStudio.Application.Production;
 using PrintStudio.Infrastructure;
+using PrintStudio.Application.Common.Caching;
+using PrintStudio.Infrastructure.Caching;
 using PrintStudio.Infrastructure.Events;
 using PrintStudio.Infrastructure.Persistence;
 
@@ -134,7 +136,8 @@ var settings = new Dictionary<string, string?>
     ["ConnectionStrings:PrintStudio"] = $"Data Source={dbPath};Pooling=False"
 };
 var configuration = new ConfigurationBuilder().AddInMemoryCollection(settings).Build();
-var services = new ServiceCollection().AddPrintStudio(configuration).AddSingleton<IClock>(new FixedClock(now));
+var cache = new RecordingCache();
+var services = new ServiceCollection().AddPrintStudio(configuration).AddSingleton<IClock>(new FixedClock(now)).AddSingleton<IReadCache>(cache);
 await using var provider = services.BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true, ValidateScopes = true });
 await provider.EnsurePrintStudioDatabase();
 Check(true, "Container validated, SQLite database created");
@@ -147,7 +150,7 @@ var appTypes = typeof(OrdersService).Assembly.GetTypes().Concat(typeof(PrintOrde
 Check(!appTypes.Any(t => t.GetConstructors().SelectMany(c => c.GetParameters()).Any(p => p.ParameterType.Namespace?.StartsWith("Microsoft.EntityFrameworkCore") == true)),
     "Application and Domain do not depend on EF Core");
 
-var boundary = new[] { typeof(OrdersService), typeof(OrderQueries), typeof(IMaterialCatalog), typeof(IPrintQueueReader), typeof(INotificationJournal) };
+var boundary = new[] { typeof(OrdersService), typeof(IOrderQueries), typeof(IMaterialCatalog), typeof(IPrintQueueReader), typeof(INotificationJournal) };
 static IEnumerable<Type> Unwrap(Type t) => t.IsGenericType ? t.GetGenericArguments().SelectMany(Unwrap) : t.IsArray ? Unwrap(t.GetElementType()!) : [t];
 var exposed = boundary
     .SelectMany(t => t.GetMethods(BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly))
@@ -190,8 +193,10 @@ using (var b = provider.CreateScope())
         "Scoped services are separate per request");
     Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<INotificationJournal>(), b.ServiceProvider.GetRequiredService<INotificationSender>()),
         "Notification journal is one singleton for both roles");
-    Check(ReferenceEquals(a.ServiceProvider.GetRequiredService<IMaterialCatalog>(), a.ServiceProvider.GetRequiredService<IMaterialStock>()),
-        "Catalog and stock roles share one scoped service");
+    Check(a.ServiceProvider.GetRequiredService<IMaterialCatalog>() is CachedMaterialCatalog
+        && a.ServiceProvider.GetRequiredService<IOrderQueries>() is CachedOrderQueries
+        && a.ServiceProvider.GetRequiredService<IMaterialStock>() is MaterialsService,
+        "Reads go through cache decorators, stock operations bypass the cache");
 }
 
 using (var v = provider.CreateScope())
@@ -221,19 +226,36 @@ Check((await Material(petg.Id)).StockGrams == 1000, "Material saved and loaded f
 await RejectsAsync(() => Place(new CreateOrderItem("case.stl", petg.Id, 300, 2), new("tyre.stl", tpu.Id, 60, 2)),
     "Order rejected when one material is short");
 Check((await Material(petg.Id)).ReservedGrams == 0, "Unit of Work saved nothing for failed order");
-Check((await Request(sp => sp.GetRequiredService<OrderQueries>().List())).Count == 0, "Failed order not stored");
+Check((await Request(sp => sp.GetRequiredService<IOrderQueries>().List())).Count == 0, "Failed order not stored");
 Check(journal.Recent(10).Count == 0 && (await Queue()).Count == 0, "Rejected order publishes no events");
 
 await RejectsAsync(() => Place(new CreateOrderItem("case.stl", Guid.NewGuid(), 10, 1)), "Unknown material rejected");
 
+var removalsBefore = cache.Removed.Count;
+await RejectsAsync(() => Place(new CreateOrderItem("case.stl", petg.Id, 5000, 1)), "Order over stock rejected");
+Check(cache.Removed.Count == removalsBefore, "Failed operation does not touch the cache");
+
+var catalogBefore = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().List());
+var catalogAgain = await Request(sp => sp.GetRequiredService<IMaterialCatalog>().List());
+Check(cache.Hits == 1 && catalogAgain.Single(m => m.Id == petg.Id).AvailableGrams == 1000, "Second catalog read served from cache");
+
 var first = await Place(new CreateOrderItem("case.stl", petg.Id, 300, 2));
+Check(cache.Removed.Contains(MaterialCacheKeys.Catalog), "Reservation invalidates material catalog");
+Check((await Request(sp => sp.GetRequiredService<IMaterialCatalog>().List())).Single(m => m.Id == petg.Id).AvailableGrams == 400,
+    "Catalog read after invalidation shows new availability");
+
+var hitsBefore = cache.Hits;
+await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(first.Id));
+await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(first.Id));
+Check(cache.Hits == hitsBefore + 1 && cache.Contains(OrderCacheKeys.Details(first.Id)), "Order details cached after first read");
+Check(cache.StoredTypes.All(t => t.Name.EndsWith("Dto") || t.Name.EndsWith("Dto[]")), "Cache stores DTOs only, never domain entities");
 Check(first.Total.ToString(CultureInfo.InvariantCulture) == "930.00" && first.Lines[0].PricePerGram.ToString(CultureInfo.InvariantCulture) == "1.50",
     "Money in DTO always has two decimals");
-var summary = (await Request(sp => sp.GetRequiredService<OrderQueries>().List())).Single();
+var summary = (await Request(sp => sp.GetRequiredService<IOrderQueries>().List())).Single();
 Check(summary.Id == first.Id && summary.Positions == 1 && summary.Total == first.Total, "Order list returns short summaries");
 var catalogItem = (await Request(sp => sp.GetRequiredService<IMaterialCatalog>().List())).First(m => m.Id == petg.Id);
 Check(catalogItem.AvailableGrams == 400, "Catalog DTO shows availability for customers");
-var loaded = await Request(sp => sp.GetRequiredService<OrderQueries>().Get(first.Id));
+var loaded = await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(first.Id));
 Check(loaded.Lines[0].Material == "PETG Orange" && loaded.Total == first.Total && loaded.Customer == "a@b.com",
     "Order with lines and value objects restored from database");
 Check((await Material(petg.Id)).ReservedGrams == 600, "Order and reservation saved together");
@@ -247,14 +269,18 @@ Check((await Queue()).Count == 0, "OrderCancelled removes order from queue");
 var second = await Place(new CreateOrderItem("case.stl", petg.Id, 450, 2));
 Check(journal.Recent(2).Any(n => n.Recipient == "stock@test.local" && n.Text.Contains("100 г")), "Low stock alert sent to warehouse");
 
+await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(second.Id));
 await Act(o => o.StartPrinting(second.Id));
+Check(!cache.Contains(OrderCacheKeys.Details(second.Id))
+    && (await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(second.Id))).Status == "Printing",
+    "Status change invalidates cached order details");
 Check((await Queue()).Single().Printing, "OrderPrintingStarted marks queue item");
 await Act(o => o.Complete(second.Id));
 var after = await Material(petg.Id);
 Check(after.StockGrams == 100 && after.ReservedGrams == 0, "OrderCompleted consumes filament");
 Check((await Queue()).Count == 0, "OrderCompleted removes order from queue");
 Check(journal.Recent(1)[0].Text.Contains("надруковано"), "OrderCompleted notifies customer");
-Check((await Request(sp => sp.GetRequiredService<OrderQueries>().Get(second.Id))).Status == "Completed", "Status change persisted");
+Check((await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(second.Id))).Status == "Completed", "Status change persisted");
 
 await using (var a = provider.CreateAsyncScope())
 await using (var b = provider.CreateAsyncScope())
@@ -273,7 +299,7 @@ Check((await Material(tpu.Id)).ReservedGrams == 10, "Only the first concurrent c
 
 await using (var fresh = new ServiceCollection().AddPrintStudio(configuration).BuildServiceProvider())
 await using (var freshScope = fresh.CreateAsyncScope())
-    Check((await freshScope.ServiceProvider.GetRequiredService<OrderQueries>().List()).Count == 2, "Data survives application restart");
+    Check((await freshScope.ServiceProvider.GetRequiredService<IOrderQueries>().List()).Count == 2, "Data survives application restart");
 
 var third = await Place(new CreateOrderItem("cap.stl", petg.Id, 20, 1));
 await using (var failing = new ServiceCollection().AddPrintStudio(configuration)
@@ -285,9 +311,34 @@ await using (var failingScope = failing.CreateAsyncScope())
     catch (InvalidOperationException) { failed = true; }
     Check(failed, "Handler failure is reported to the caller");
 }
-Check((await Request(sp => sp.GetRequiredService<OrderQueries>().Get(third.Id))).Status == "Placed"
+Check((await Request(sp => sp.GetRequiredService<IOrderQueries>().Get(third.Id))).Status == "Placed"
     && !(await Queue()).Single(q => q.OrderId == third.Id).Printing,
     "Handler failure rolls back the whole operation");
+
+async Task<(bool Hit, long Failures, string Status)> RealCache(int port)
+{
+    var realSettings = new Dictionary<string, string?>(settings)
+    {
+        ["Memcached:Servers:0:Address"] = "127.0.0.1",
+        ["Memcached:Servers:0:Port"] = port.ToString(),
+        ["Memcached:SocketPool:ConnectionTimeout"] = "00:00:01",
+        ["Memcached:SocketPool:ReceiveTimeout"] = "00:00:01"
+    };
+    var realConfig = new ConfigurationBuilder().AddInMemoryCollection(realSettings).Build();
+    await using var real = new ServiceCollection().AddPrintStudio(realConfig).BuildServiceProvider();
+    var stats = real.GetRequiredService<CacheStatistics>();
+    await using (var s1 = real.CreateAsyncScope())
+        await s1.ServiceProvider.GetRequiredService<IOrderQueries>().Get(third.Id);
+    await using var s2 = real.CreateAsyncScope();
+    var status = (await s2.ServiceProvider.GetRequiredService<IOrderQueries>().Get(third.Id)).Status;
+    return (stats.Hits > 0, stats.Failures, status);
+}
+
+var memcached = await RealCache(11211);
+Check(memcached.Hit && memcached.Failures == 0 && memcached.Status == "Placed", "Real Memcached: second read is a cache hit");
+var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+var down = await RealCache(1);
+Check(!down.Hit && down.Status == "Placed" && stopwatch.Elapsed < TimeSpan.FromSeconds(10), "Memcached unavailable: reads fall back to database");
 
 File.Delete(dbPath);
 
@@ -297,6 +348,38 @@ sealed class FakeAvailability(Guid known, int grams) : IFilamentAvailability
 {
     public Task<FilamentStock?> Find(Guid materialId, CancellationToken ct) =>
         Task.FromResult(materialId == known ? new FilamentStock("PLA Test", grams) : null);
+}
+
+sealed class RecordingCache : IReadCache
+{
+    private readonly Dictionary<string, object> _items = [];
+    public int Hits { get; private set; }
+    public List<string> Removed { get; } = [];
+    public IEnumerable<Type> StoredTypes => _items.Values.Select(v => v.GetType());
+    public bool Contains(string key) => _items.ContainsKey(key);
+
+    public Task<T?> Get<T>(string key, CancellationToken ct) where T : class
+    {
+        if (_items.TryGetValue(key, out var value) && value is T typed)
+        {
+            Hits++;
+            return Task.FromResult<T?>(typed);
+        }
+        return Task.FromResult<T?>(null);
+    }
+
+    public Task Set<T>(string key, T value, TimeSpan ttl, CancellationToken ct) where T : class
+    {
+        _items[key] = value;
+        return Task.CompletedTask;
+    }
+
+    public Task Remove(string key, CancellationToken ct)
+    {
+        _items.Remove(key);
+        Removed.Add(key);
+        return Task.CompletedTask;
+    }
 }
 
 sealed class FailingSubscription : IEventSubscription

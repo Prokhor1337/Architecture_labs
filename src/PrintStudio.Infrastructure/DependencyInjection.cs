@@ -1,9 +1,11 @@
+using Enyim.Caching;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using PrintStudio.Application.Common;
+using PrintStudio.Application.Common.Caching;
 using PrintStudio.Application.Common.Events;
 using PrintStudio.Application.Materials;
 using PrintStudio.Application.Notifications;
@@ -12,6 +14,7 @@ using PrintStudio.Application.Production;
 using PrintStudio.Domain.Common;
 using PrintStudio.Domain.Materials;
 using PrintStudio.Domain.Orders;
+using PrintStudio.Infrastructure.Caching;
 using PrintStudio.Infrastructure.Events;
 using PrintStudio.Infrastructure.Integration;
 using PrintStudio.Infrastructure.Notifications;
@@ -25,6 +28,7 @@ public static class DependencyInjection
         services
             .AddStudioSettings(configuration)
             .AddPersistence(configuration)
+            .AddCaching(configuration)
             .AddMaterialsContext()
             .AddOrdersContext()
             .AddValidation()
@@ -54,11 +58,21 @@ public static class DependencyInjection
         return services;
     }
 
+    private static IServiceCollection AddCaching(this IServiceCollection services, IConfiguration configuration)
+    {
+        services.AddLogging();
+        services.AddEnyimMemcached(configuration.GetSection("Memcached"));
+        services.AddSingleton(configuration.GetSection("Caching").Get<CachingOptions>() ?? new CachingOptions());
+        services.AddSingleton<CacheStatistics>();
+        services.AddSingleton<IReadCache, MemcachedReadCache>();
+        return services;
+    }
+
     private static IServiceCollection AddMaterialsContext(this IServiceCollection services)
     {
         services.AddSingleton<IMaterialMapper, MaterialMapper>();
         services.AddScoped<MaterialsService>();
-        services.AddScoped<IMaterialCatalog>(sp => sp.GetRequiredService<MaterialsService>());
+        services.AddScoped<IMaterialCatalog, CachedMaterialCatalog>();
         services.AddScoped<IMaterialStock>(sp => sp.GetRequiredService<MaterialsService>());
         return services;
     }
@@ -76,6 +90,7 @@ public static class DependencyInjection
         services.AddScoped<FilamentReserver>();
         services.AddScoped<OrdersService>();
         services.AddScoped<OrderQueries>();
+        services.AddScoped<IOrderQueries, CachedOrderQueries>();
         return services;
     }
 

@@ -1,6 +1,7 @@
 using PrintStudio.Application.Notifications;
 using PrintStudio.Application.Production;
 using PrintStudio.Infrastructure;
+using PrintStudio.Infrastructure.Caching;
 using PrintStudio.Infrastructure.Persistence;
 using PrintStudio.WebApi.Endpoints;
 using PrintStudio.WebApi.Validation;
@@ -23,5 +24,6 @@ api.MapMaterials();
 api.MapOrders();
 app.MapGet("/queue", (IPrintQueueReader queue, CancellationToken ct) => queue.List(ct));
 app.MapGet("/notifications", (INotificationJournal journal) => journal.Recent(20));
+app.MapGet("/cache/stats", (CacheStatistics stats) => new { stats.Hits, stats.Misses, stats.Failures, stats.Removals });
 
 app.Run();
